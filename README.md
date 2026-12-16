@@ -7,7 +7,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin tha
 ## What it does · 功能
 
 - **Workspace files list · 工作区文件列表** — the left sidebar's foot carries the current Session's working directory, one level at a time: click a folder to descend, `..` to return, and the list follows the Session on screen. It refreshes by itself through the official `workspaceFiles.changes` watch; clicking a file previews it in the right Sidebar's document preview. 左侧栏底部显示在屏会话的工作目录（逐级浏览、自动跟随会话），目录变更自动刷新，点击文件在右栏预览。
-- **Drag to reference · 拖拽引用** — every file and folder row (in this list and in the official files page's tree alike) drags onto a composer and inserts an atomic `@path` mention at the caret; folders keep a trailing slash, paths with spaces are quoted. 任意文件/文件夹行拖到输入框即生成原子 `@路径` 引用，与官方会话行拖拽同一链路。
+- **Drag to reference · 拖拽引用** — every file and folder row (in this list and in the official files page's tree alike) drags onto a composer and inserts an atomic `@path` mention at the caret; hovering a row also slides out an **@** button that inserts the same reference on click. Folders keep a trailing slash, paths with spaces are quoted. 任意文件/文件夹行拖到输入框即生成原子 `@路径` 引用（与官方会话行拖拽同一链路）；行尾悬停滑出 @ 按钮，点击同样插入引用。
 - **Panel fold controls · 面板折叠** — two rows in the sidebar's More menu fold every panel launcher into the menu, or bring them back, through the shell's own pin mutation. 侧栏「更多」菜单中一键折叠/恢复全部面板入口（走官方 unpin 链路）。
 - **Startup auto-fold · 启动自动折叠** — panel launchers fold once per plugin lifetime, shortly after the sidebar first renders; your own pin choices afterwards stay until the app or the plugin reloads. 每次插件加载后自动折叠一次面板入口，此后尊重手动选择。
 

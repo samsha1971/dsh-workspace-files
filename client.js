@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
         'drop.referenceFolder': 'Reference this folder',
         'drop.referenceFailed': 'Could not add the file reference',
         'row.dragHint': 'Drag onto the composer to reference',
+        'row.reference': 'Insert @ reference',
         'footer.label': 'Workspace files',
         'list.loading': 'Loading…',
         'list.empty': 'Empty directory',
@@ -54,6 +55,7 @@ window.__ModuleLoader__.load({
         'drop.referenceFolder': '引用此文件夹',
         'drop.referenceFailed': '无法添加文件引用',
         'row.dragHint': '拖到输入框即可引用',
+        'row.reference': '插入 @ 引用',
         'footer.label': '工作区文件',
         'list.loading': '加载中…',
         'list.empty': '空目录',
@@ -94,6 +96,12 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M11.5 2.5v3.5h3.5' }),
     )
 
+    /** An @ mention glyph for the row's hover-insert button. */
+    const AT_GLYPH = h('svg', { viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 },
+      h('circle', { cx: 12, cy: 12, r: 4 }),
+      h('path', { d: 'M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94', strokeLinecap: 'round' }),
+    )
+
     /** A folder glyph for the sidebar foot entry. */
     const FOLDER_GLYPH = h('svg', { viewBox: '0 0 20 20', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
       h('path', { d: 'M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.7h7.3a1.5 1.5 0 0 1 1.5 1.5v7.3a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z', strokeLinejoin: 'round' }),
@@ -110,7 +118,7 @@ window.__ModuleLoader__.load({
       '.wfd-reload:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
       '.wfd-reload svg{width:13px;height:13px}',
       '.wfd-list{margin:2px 0 0;padding:0;list-style:none;overflow-y:auto;max-height:40vh;min-height:0;overscroll-behavior:contain}',
-      '.wfd-row{display:flex;gap:8px;align-items:center;min-width:0;height:32px;padding:0 8px;',
+      '.wfd-row{display:flex;gap:8px;align-items:center;min-width:0;height:32px;padding:0 30px 0 8px;',
       'border-radius:var(--dsw-radius-md);cursor:pointer;color:inherit;font:inherit;text-align:left;background:transparent;border:0;width:100%}',
       '.wfd-row:hover{background:var(--dsw-alias-interactive-bg-hover)}',
       '.wfd-row>svg{flex:none;width:16px;height:16px;color:var(--dsw-alias-label-tertiary)}',
@@ -125,6 +133,15 @@ window.__ModuleLoader__.load({
       '.wfd-fold[data-collapsed]>svg{transform:rotate(-90deg)}',
       '.wfd-path{flex:none;overflow:hidden;margin:2px 0 0;padding:4px 8px;font-size:11px;',
       'color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-overflow:ellipsis;user-select:none}',
+      '.wfd-entry{position:relative}',
+      '.wfd-at{position:absolute;top:50%;right:4px;transform:translate(4px,-50%);display:flex;align-items:center;justify-content:center;',
+      'width:24px;height:24px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);',
+      'background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:0;pointer-events:none;',
+      'transition:opacity 120ms ease-out,transform 120ms ease-out,background-color 120ms ease-out,color 120ms ease-out}',
+      '.wfd-entry:hover .wfd-at,.wfd-at:focus-visible{opacity:1;transform:translate(0,-50%);pointer-events:auto}',
+      '.wfd-entry:hover .wfd-at:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '.wfd-at svg{width:14px;height:14px}',
+      '@media (prefers-reduced-motion:reduce){.wfd-at{transition:none}}',
     ].join('')
 
     /** The More-menu fold rows: plain items matching the shell's menu list. */
@@ -302,9 +319,9 @@ window.__ModuleLoader__.load({
      * tree. The `changes` stream of the current directory relists it on disk
      * edits; without a stream, the reload button still works.
      */
-    function WorkspaceFileList({ wide, getMounted, subscribeMounted, cwdOf, list, watch, openFile, t }) {
-      const impl = useRef({ getMounted, subscribeMounted, cwdOf, list, watch, openFile })
-      impl.current = { getMounted, subscribeMounted, cwdOf, list, watch, openFile }
+    function WorkspaceFileList({ wide, getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference, t }) {
+      const impl = useRef({ getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference })
+      impl.current = { getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference }
       const [mountedId, setMountedId] = useState(() => getMounted())
       const [dir, setDir] = useState('')
       const [tick, setTick] = useState(0)
@@ -455,8 +472,10 @@ window.__ModuleLoader__.load({
           const relative = snap.listing.path === '' ? entry.name : snap.listing.path + '/' + entry.name
           const absolute = absolutePathOf(cwd, relative)
           const draggable = absolute !== undefined && (entry.type === 'file' || entry.type === 'directory')
+          const mention = draggable ? formatFileMention(absolute, entry.type) : undefined
           rows.push(h('li', {
             key: relative,
+            className: draggable ? 'wfd-entry' : undefined,
             'data-files-entry': entry.type,
             'data-files-path': draggable ? absolute : undefined,
             draggable: draggable || undefined,
@@ -471,6 +490,16 @@ window.__ModuleLoader__.load({
           },
           entry.type === 'directory' ? FOLDER_GLYPH : entry.type === 'file' ? FILE_GLYPH : null,
           h('span', { className: 'wfd-name' }, entry.name)),
+          mention !== undefined && mountedId !== undefined && h('button', {
+            type: 'button',
+            className: 'wfd-at',
+            'aria-label': t('row.reference'),
+            title: t('row.reference'),
+            onClick: (event) => {
+              event.stopPropagation()
+              reference(mountedId, { path: absolute, kind: entry.type, mention, label: baseName(absolute) })
+            },
+          }, AT_GLYPH),
           ))
         }
       }
@@ -852,6 +881,8 @@ window.__ModuleLoader__.load({
             console.warn('workspace-file-drag: could not preview the file', error)
           }
         },
+        // The hover @ button feeds the same insert path as a composer drop.
+        reference: (sessionId, info) => zone.reference(sessionId, info),
       }
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'workspace-files', locale: NS,

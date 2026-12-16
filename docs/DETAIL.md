@@ -9,6 +9,7 @@ Adds drag-and-drop to the official sidebar file tree (`@deepseek-ai/dsh-client-u
 - Clicking a file previews it in the right Sidebar's document preview — the official route.
 - Every file and folder row is draggable, in this list and in the official files page's tree alike.
 - Drag a row onto a composer: a **Reference this file** (or **Reference this folder**) target appears over the composer. Release to insert an atomic `@path` reference at the draft's caret. Folders serialize as `@dir/`; paths with spaces as `@"path with spaces"`.
+- Hovering a row in this list slides an **@** button out after the name; clicking it inserts the same `@path` reference into the on-screen Session's composer — the drag, without the drag.
 - The drag also carries the mention as plain text, so dropping it into any other text field inserts the raw `@path`.
 - The reference lands as an atomic chip immediately — a file or folder glyph, matching a hand-typed pick. On send, the Session's filesystem confirms the path — the standard DSH mention behavior — and a path it cannot confirm stays plain text.
 
