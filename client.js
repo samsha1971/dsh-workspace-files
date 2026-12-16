@@ -112,20 +112,20 @@ window.__ModuleLoader__.load({
       '.wfd-foot{position:relative;flex:none;display:flex;flex-direction:column;width:100%;min-height:0;margin:8px 0 0;padding:0 10px 8px}',
       '.wfd-head{display:flex;flex:none;gap:6px;align-items:center;height:28px;min-width:0}',
       '.wfd-head>svg{flex:none;width:16px;height:16px;color:var(--dsw-alias-label-tertiary)}',
-      '.wfd-title{flex:1;overflow:hidden;font-size:14px;font-weight:400;color:var(--dsw-alias-label-secondary);white-space:nowrap;text-overflow:ellipsis}',
+      '.wfd-title{flex:1;overflow:hidden;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis}',
       '.wfd-reload{flex:none;display:flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;',
       'color:var(--dsw-alias-label-tertiary);background:transparent;border:0;border-radius:var(--dsw-radius-md);cursor:pointer}',
       '.wfd-reload:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
       '.wfd-reload svg{width:13px;height:13px}',
       '.wfd-list{margin:2px 0 0;padding:0;list-style:none;overflow-y:auto;max-height:40vh;min-height:0;overscroll-behavior:contain}',
-      '.wfd-row{display:flex;gap:8px;align-items:center;min-width:0;height:32px;padding:0 30px 0 8px;',
+      '.wfd-row{display:flex;gap:8px;align-items:center;min-width:0;height:28px;padding:0 30px 0 8px;',
       'border-radius:var(--dsw-radius-md);cursor:pointer;color:inherit;font:inherit;text-align:left;background:transparent;border:0;width:100%}',
       '.wfd-row:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-      '.wfd-row>svg{flex:none;width:16px;height:16px;color:var(--dsw-alias-label-tertiary)}',
-      '.wfd-name{min-width:0;overflow:hidden;font-size:14px;line-height:22px;white-space:nowrap;text-overflow:ellipsis}',
+      '.wfd-row>svg{flex:none;width:14px;height:14px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-name{min-width:0;overflow:hidden;font-size:12px;line-height:18px;white-space:nowrap;text-overflow:ellipsis}',
       '.wfd-row[data-files-entry="other"]{color:var(--dsw-alias-label-tertiary);cursor:default}',
-      '.wfd-up{font-size:14px;line-height:22px;color:var(--dsw-alias-label-tertiary)}',
-      '.wfd-note{margin:0;padding:3px 6px;font-size:12px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-up{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-note{margin:0;padding:3px 6px;font-size:11px;color:var(--dsw-alias-label-tertiary)}',
       '.wfd-fold{flex:1;display:flex;gap:4px;align-items:center;height:28px;min-width:0;padding:0 2px;',
       'border:0;border-radius:var(--dsw-radius-md);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}',
       '.wfd-fold:hover{background:var(--dsw-alias-interactive-bg-hover)}',
@@ -150,6 +150,30 @@ window.__ModuleLoader__.load({
       'background:transparent;color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer;white-space:nowrap}',
       '.wfd-menurow:hover{background:var(--dsw-alias-interactive-bg-hover)}',
     ].join('')
+
+    /**
+     * One-rule overlay for the official workspace section header: its label
+     * gets the same prominence as this plugin's footer title (13px semibold
+     * label-primary). Pure CSS — no official node is re-rendered; unload
+     * removes the element. The selector keys on the official stable data
+     * attribute plus the sectionLabel class substring, so a bundler rename
+     * degrades to a silent no-op rather than mis-styling a stranger.
+     */
+    const HEADER_OVERRIDE_CSS = [
+      '[data-sidebar-workspace-header] > span[class*="sectionLabel"]'
+        + '{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      // Row titles of the workspace browser (session:* and workspace:* rows):
+      // the same two-steps-down scale the footer list's own rows use.
+      '[data-row-key] [class*="itle"]{font-size:12px}',
+    ].join('')
+    function installWorkspaceHeaderStyle(doc) {
+      if (doc.getElementById('wfd-workspace-header-override') !== null) return
+      const style = doc.createElement('style')
+      style.id = 'wfd-workspace-header-override'
+      style.textContent = HEADER_OVERRIDE_CSS
+      doc.head.appendChild(style)
+      return () => style.remove()
+    }
 
     /** The last path segment, whichever separator wins; a trailing slash is dropped. */
     function baseName(path) {
@@ -503,7 +527,8 @@ window.__ModuleLoader__.load({
           ))
         }
       }
-      const titleText = dir === '' ? t('footer.label') : t('footer.label') + ' · ' + dir
+      // The bold label stays constant; the path line below carries the location.
+      const titleText = t('footer.label')
       // The section's path line, in the official tree's spelling: the Session's
       // working directory joined with the listed directory. It doubles as the
       // cwd diagnostic: absent while no working directory resolves.
@@ -896,6 +921,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, DICTS), 'workspace-file-drag: dictionaries')
         const t = ctx.locale.bind(NS)
         ctx.effect(() => installRowDragEnabler(document, t), 'workspace-file-drag: row drag enabler')
+        ctx.effect(() => installWorkspaceHeaderStyle(document), 'workspace-file-drag: workspace header style overlay')
         // The sidebar's More menu hands its rows the official pin mutation, so
         // this one row folds the panel launcher block into the menu (and back)
         // — the sanctioned way to shrink that block; the shell keeps the
