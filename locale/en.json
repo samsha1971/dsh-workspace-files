@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Workspace files",
+    "description": "Adds drag-and-drop to the sidebar file tree: drag a workspace file or folder row onto a composer to insert it as an @path reference.",
+    "detail": "docs/DETAIL.md"
+  }
+}

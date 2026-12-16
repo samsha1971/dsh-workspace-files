@@ -1,0 +1,881 @@
+/**
+ * Client half of dsh-workspace-files.
+ *
+ * Makes the sidebar file tree's rows draggable and turns a drop on a composer
+ * into an atomic @path reference in that composer's draft — the same outcome
+ * as dragging a Session row (application/x-dsh-session), with a file payload.
+ *
+ * Row enabling: the official tree (dsh-client-ui-sidebar-files) renders rows
+ * as `li[data-files-entry]` with the absolute path in `data-files-path`; a
+ * MutationObserver marks file and directory rows draggable as they mount, so
+ * the official rendering stays untouched.
+ *
+ * Drop wiring mirrors the reference package's session drop: one hidden probe
+ * per composer registers its card; at dragstart the tracker measures the
+ * composers that can take the reference; a shell.overlay entry shows a quiet
+ * target over each; the release focuses the draft and inserts the mention
+ * through conversation.input.addReferences.
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-workspace-files',
+  factory(require) {
+    const React = require('react')
+    const { useEffect, useRef, useState } = React
+    const h = React.createElement
+
+    /** Locale namespace of the two user-facing strings. */
+    const NS = 'workspaceFileDrag'
+    /** Drag data type this plugin sets on a dragged file row. */
+    const FILE_DRAG_TYPE = 'application/x-dsh-workspace-file'
+    /** The panel launcher the sidebar shell never folds into its More menu. */
+    const FIXED_PANEL_ID = 'plugins'
+    /** Tree rows that can carry a mention: the official tree's own attributes. */
+    const ROW_SELECTOR = 'li[data-files-entry="file"], li[data-files-entry="directory"]'
+
+    const DICTS = {
+      en: {
+        'drop.reference': 'Reference this file',
+        'drop.referenceFolder': 'Reference this folder',
+        'drop.referenceFailed': 'Could not add the file reference',
+        'row.dragHint': 'Drag onto the composer to reference',
+        'footer.label': 'Workspace files',
+        'list.loading': 'Loading…',
+        'list.empty': 'Empty directory',
+        'list.noSession': 'No session on screen',
+        'list.truncated': 'More entries not shown',
+        'list.collapse': 'Collapse',
+        'list.expand': 'Expand',
+        'panels.fold': 'Fold panel launchers',
+        'panels.unfold': 'Show panel launchers',
+        'list.reload': 'Reload',
+      },
+      zh: {
+        'drop.reference': '引用此文件',
+        'drop.referenceFolder': '引用此文件夹',
+        'drop.referenceFailed': '无法添加文件引用',
+        'row.dragHint': '拖到输入框即可引用',
+        'footer.label': '工作区文件',
+        'list.loading': '加载中…',
+        'list.empty': '空目录',
+        'list.noSession': '当前没有在屏会话',
+        'list.truncated': '还有更多未显示',
+        'list.collapse': '收起',
+        'list.expand': '展开',
+        'panels.fold': '折叠全部面板入口',
+        'panels.unfold': '恢复全部面板入口',
+        'list.reload': '刷新',
+      },
+    }
+
+    /** Drop-target styles, copied from the DropZone primitive under a wfd- prefix. */
+    const ZONE_STYLES = [
+      '.wfd-zone{position:fixed;z-index:73;box-sizing:border-box;display:flex;padding:8px;pointer-events:auto}',
+      '.wfd-card{display:flex;flex:1 1 auto;flex-direction:column;gap:8px;align-items:center;justify-content:center;',
+      'min-width:0;padding:12px;overflow:hidden;color:var(--dsw-alias-label-tertiary);',
+      'border:1.5px dashed var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg);',
+      'background:color-mix(in srgb,var(--dsw-alias-bg-base) 72%,transparent);backdrop-filter:blur(6px);',
+      'transition:color 120ms ease-out,background-color 120ms ease-out,border-color 120ms ease-out;',
+      'animation:wfdZoneIn 140ms ease-out}',
+      '.wfd-zone[data-quiet]:not([data-active]) .wfd-card{visibility:hidden}',
+      '.wfd-zone[data-active] .wfd-card{color:var(--dsw-alias-label-secondary);',
+      'background:linear-gradient(color-mix(in srgb,var(--dsw-alias-brand-primary-new-colorprimary-new-color) 8%,transparent)),',
+      'color-mix(in srgb,var(--dsw-alias-bg-base) 72%,transparent);',
+      'border-color:var(--dsw-alias-brand-primary-new-colorprimary-new-color)}',
+      '.wfd-card svg{flex:none;width:20px;height:20px}',
+      '.wfd-label{max-width:100%;overflow:hidden;font-size:var(--dsh-content-font-size-secondary,13px);',
+      'font-weight:500;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}',
+      '@keyframes wfdZoneIn{from{opacity:0}to{opacity:1}}',
+      '@media (prefers-reduced-motion:reduce){.wfd-card{transition:none;animation:none}}',
+    ].join('')
+
+    /** A document glyph for the drop target. */
+    const FILE_GLYPH = h('svg', { viewBox: '0 0 20 20', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+      h('path', { d: 'M5.5 2.5h6l3.5 3.5v11.5h-9.5z', strokeLinejoin: 'round' }),
+      h('path', { d: 'M11.5 2.5v3.5h3.5' }),
+    )
+
+    /** A folder glyph for the sidebar foot entry. */
+    const FOLDER_GLYPH = h('svg', { viewBox: '0 0 20 20', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+      h('path', { d: 'M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.7h7.3a1.5 1.5 0 0 1 1.5 1.5v7.3a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z', strokeLinejoin: 'round' }),
+    )
+
+    /** Foot list styles: header row, scrollable entry list, note lines. */
+    const FOOT_STYLES = [
+      '.wfd-foot{position:relative;flex:none;display:flex;flex-direction:column;width:100%;min-height:0;margin:8px 0 0;padding:0 10px 8px}',
+      '.wfd-head{display:flex;flex:none;gap:6px;align-items:center;height:28px;min-width:0}',
+      '.wfd-head>svg{flex:none;width:16px;height:16px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-title{flex:1;overflow:hidden;font-size:14px;font-weight:400;color:var(--dsw-alias-label-secondary);white-space:nowrap;text-overflow:ellipsis}',
+      '.wfd-reload{flex:none;display:flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;',
+      'color:var(--dsw-alias-label-tertiary);background:transparent;border:0;border-radius:var(--dsw-radius-md);cursor:pointer}',
+      '.wfd-reload:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '.wfd-reload svg{width:13px;height:13px}',
+      '.wfd-list{margin:2px 0 0;padding:0;list-style:none;overflow-y:auto;max-height:40vh;min-height:0;overscroll-behavior:contain}',
+      '.wfd-row{display:flex;gap:8px;align-items:center;min-width:0;height:32px;padding:0 8px;',
+      'border-radius:var(--dsw-radius-md);cursor:pointer;color:inherit;font:inherit;text-align:left;background:transparent;border:0;width:100%}',
+      '.wfd-row:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      '.wfd-row>svg{flex:none;width:16px;height:16px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-name{min-width:0;overflow:hidden;font-size:14px;line-height:22px;white-space:nowrap;text-overflow:ellipsis}',
+      '.wfd-row[data-files-entry="other"]{color:var(--dsw-alias-label-tertiary);cursor:default}',
+      '.wfd-up{font-size:14px;line-height:22px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-note{margin:0;padding:3px 6px;font-size:12px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-fold{flex:1;display:flex;gap:4px;align-items:center;height:28px;min-width:0;padding:0 2px;',
+      'border:0;border-radius:var(--dsw-radius-md);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}',
+      '.wfd-fold:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      '.wfd-fold>svg{flex:none;width:12px;height:12px;color:var(--dsw-alias-label-tertiary);transition:transform 120ms ease-out}',
+      '.wfd-fold[data-collapsed]>svg{transform:rotate(-90deg)}',
+      '.wfd-path{flex:none;overflow:hidden;margin:2px 0 0;padding:4px 8px;font-size:11px;',
+      'color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-overflow:ellipsis;user-select:none}',
+    ].join('')
+
+    /** The More-menu fold rows: plain items matching the shell's menu list. */
+    const MENUROW_STYLES = [
+      '.wfd-menurow{display:flex;width:100%;align-items:center;gap:8px;padding:6px 10px;margin:0;border:0;border-radius:var(--dsw-radius-md);',
+      'background:transparent;color:inherit;font:inherit;font-size:13px;text-align:left;cursor:pointer;white-space:nowrap}',
+      '.wfd-menurow:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+    ].join('')
+
+    /** The last path segment, whichever separator wins; a trailing slash is dropped. */
+    function baseName(path) {
+      const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+      const name = cut < 0 ? path : path.slice(cut + 1)
+      const trimmed = name.replace(/[/\\]+$/, '')
+      return trimmed === '' ? path : trimmed
+    }
+
+    /**
+     * The @mention of a dragged row, per the shared file-reference grammar
+     * with one deliberate deviation: a whitespace directory closes the quote
+     * (`@"dir/"`), where the completion grammar keeps it open for descent —
+     * a dropped reference is settled text, and the sent-text prompt documents
+     * the closed form. A directory keeps one trailing slash, whitespace
+     * quotes the path, and control characters or quotes cannot ride at all.
+     */
+    function formatFileMention(path, kind) {
+      const spelled = kind === 'directory' ? path.replace(/[/\\]+$/, '') + '/' : path
+      if (/[\u0000-\u001f\u007f-\u009f"]/u.test(spelled)) return undefined
+      if (!/\s/u.test(spelled)) return '@' + spelled
+      return '@"' + spelled + '"'
+    }
+
+    /** Whether the composer card shows its draft editor in an editable state. */
+    function showsEditableDraft(card) {
+      return card.querySelector('[data-composer-input][contenteditable="true"]') !== null
+    }
+
+    /** Component-encode one address segment, keeping ':' literal for drive letters. */
+    function encodeSegment(segment) {
+      return encodeURIComponent(segment).replace(/%3A/gi, ':')
+    }
+
+    /**
+     * The dsh-resource file address of a path read through one Session — the
+     * official grammar inlined: backslashes normalize to '/', leading './'
+     * drops, and each segment encodes with ':' kept literal. The path may be
+     * workspace-relative; the Host resolves it against the root it holds.
+     */
+    function sessionFileAddressOf(sessionId, path) {
+      const normalized = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+      return 'dsh-resource://file/session/' + encodeSegment(sessionId) + '/' + normalized.split('/').map(encodeSegment).join('/')
+    }
+
+    /**
+     * A Session's working directory: the live binding's projection face first,
+     * else the list snapshot's projected workingDirectory, else the row's cwd.
+     * The official helper module states client plugins inline it.
+     */
+    function sessionDirectoryOf(sessions, sessionId) {
+      const binding = sessions.binding(sessionId)
+      const projections = binding === undefined ? undefined : binding.session && binding.session.projections
+      const face = projections && typeof projections.faceOf === 'function' ? projections.faceOf('workingDirectory') : undefined
+      const live = face === undefined ? undefined : face.getSnapshot()
+      if (typeof live === 'string' && live !== '') return live
+      const state = sessions.list.getSnapshot()
+      const projection = state.projectionsBySession === undefined ? undefined : state.projectionsBySession[sessionId]
+      const fromProjection = projection === undefined ? undefined : projection.values && projection.values.workingDirectory
+      if (typeof fromProjection === 'string' && fromProjection !== '') return fromProjection
+      const row = state.byId === undefined ? undefined : state.byId[sessionId]
+      const fromRow = row === undefined || row.projectionValues === undefined ? undefined : row.projectionValues.workingDirectory
+      if (typeof fromRow === 'string' && fromRow !== '') return fromRow
+      return typeof (row && row.cwd) === 'string' && row.cwd !== '' ? row.cwd : undefined
+    }
+
+    /** The absolute path of a workspace-relative one, spelled like the official tree keys. */
+    function absolutePathOf(cwd, relative) {
+      if (cwd === undefined || cwd === '') return undefined
+      return cwd.replace(/[/\\]+$/, '') + '/' + relative
+    }
+
+    /** A minimal observable store; listeners receive each new value. */
+    function createStore(initial) {
+      let value = initial
+      const listeners = new Set()
+      return {
+        getSnapshot: () => value,
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        set: (next) => {
+          if (next === value) return
+          value = next
+          for (const listener of listeners) listener(value)
+        },
+      }
+    }
+
+    /**
+     * A quiet drop target over one viewport rectangle, copied from the
+     * DropZone primitive: the card shows only while the pointer is over the
+     * zone, drag events over it are cancelled and stop propagating, and the
+     * element carries data-drop-zone so target measurement looks past it.
+     */
+    function DropTarget({ rect, icon, label, onDrop }) {
+      const [over, setOver] = useState(false)
+      const accept = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        event.dataTransfer.dropEffect = 'copy'
+        setOver(true)
+      }
+      return h('div', {
+        className: 'wfd-zone',
+        style: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        'data-drop-zone': '',
+        'data-quiet': '',
+        'data-active': over || undefined,
+        onDragEnter: accept,
+        onDragOver: accept,
+        onDragLeave: (event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setOver(false)
+        },
+        onDrop: (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          setOver(false)
+          onDrop()
+        },
+      }, h('div', { className: 'wfd-card' }, icon, h('span', { className: 'wfd-label' }, label)))
+    }
+
+    /** The shell.overlay entry: one quiet target per composer while a file drag is in flight. */
+    function ZoneLayer({ store, reference, t, useDocumentPortal }) {
+      const Portal = useDocumentPortal()
+      const [drag, setDrag] = useState(store.getSnapshot())
+      useEffect(() => store.subscribe(setDrag), [store])
+      if (drag === undefined || drag.targets.length === 0) return null
+      return h(Portal, null,
+        h('style', null, ZONE_STYLES),
+        drag.targets.map((target) => h(DropTarget, {
+          key: target.sessionId,
+          rect: target,
+          icon: FILE_GLYPH,
+          label: t(drag.info.kind === 'directory' ? 'drop.referenceFolder' : 'drop.reference'),
+          onDrop: () => reference(target.sessionId, drag.info),
+        })),
+      )
+    }
+
+    /** The conversation.input.overlay entry: a hidden probe that registers the composer card. */
+    function ComposerProbe({ sessionId, registerComposer }) {
+      const probe = useRef(null)
+      useEffect(() => {
+        const card = probe.current == null ? null : probe.current.closest('[data-composer-card]')
+        return card == null ? undefined : registerComposer(card, sessionId)
+      }, [registerComposer, sessionId])
+      return h('span', { ref: probe, hidden: true })
+    }
+
+    /** Directories first, then case-insensitive name order — the official tree's order. */
+    const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    function orderedEntries(entries) {
+      return entries.slice().sort((left, right) => {
+        const group = Number(right.type === 'directory') - Number(left.type === 'directory')
+        return group !== 0 ? group : byName.compare(left.name, right.name)
+      })
+    }
+
+    /**
+     * The sidebar.footer.action entry: the workspace file list itself, living
+     * in the left sidebar's lower half. One directory at a time — descend by
+     * clicking a folder, `..` returns — with click-to-preview for files and
+     * draggable rows feeding the same drag-to-reference chain as the official
+     * tree. The `changes` stream of the current directory relists it on disk
+     * edits; without a stream, the reload button still works.
+     */
+    function WorkspaceFileList({ wide, getMounted, subscribeMounted, cwdOf, list, watch, openFile, t }) {
+      const impl = useRef({ getMounted, subscribeMounted, cwdOf, list, watch, openFile })
+      impl.current = { getMounted, subscribeMounted, cwdOf, list, watch, openFile }
+      const [mountedId, setMountedId] = useState(() => getMounted())
+      const [dir, setDir] = useState('')
+      const [tick, setTick] = useState(0)
+      const [snap, setSnap] = useState(() => ({ kind: 'loading' }))
+      const [collapsed, setCollapsed] = useState(false)
+      // The fixed cap, in px: this section takes the bottom third of the
+      // sidebar column, whatever the session list above does. The column's
+      // height is frame-set, so the measure never feeds back into itself.
+      const [browseCap, setBrowseCap] = useState(undefined)
+      const rootRef = useRef(null)
+      const listRef = useRef(null)
+
+      // Start-of-session default: fold the panel launcher block once, shortly
+      // after the column first renders wide, retrying briefly while the shell
+      // mounts its rows. Runs at most once per plugin lifetime — the user's
+      // own pin choices afterwards stay until the app or this plugin reloads.
+      useEffect(() => {
+        if (wide === false || autoFoldDone) return undefined
+        let tries = 0
+        const timer = setInterval(() => {
+          tries += 1
+          const folded = autoFoldPanels()
+          if (folded > 0 || tries >= 5) {
+            clearInterval(timer)
+            if (folded > 0) autoFoldDone = true
+          }
+        }, 300)
+        return () => clearInterval(timer)
+      }, [wide])
+
+      useEffect(() => subscribeMounted(setMountedId), [subscribeMounted])
+
+      useEffect(() => {
+        if (wide === false || mountedId === undefined) {
+          setSnap({ kind: 'idle' })
+          return undefined
+        }
+        const controller = new AbortController()
+        setSnap({ kind: 'loading' })
+        let pending
+        try {
+          pending = impl.current.list(mountedId, dir, controller.signal)
+        } catch (error) {
+          // A synchronous refusal (the Remote briefly absent during teardown,
+          // say) reads as a failed listing, not a crashed slot.
+          if (!controller.signal.aborted) {
+            setSnap({ kind: 'failed', message: String((error && error.message) || error) })
+          }
+          return undefined
+        }
+        pending.then(
+          (listing) => {
+            if (!controller.signal.aborted) setSnap({ kind: 'ready', listing })
+          },
+          (error) => {
+            if (!controller.signal.aborted) {
+              setSnap({ kind: 'failed', message: String((error && error.message) || error) })
+            }
+          },
+        )
+        return () => controller.abort()
+      }, [wide, mountedId, dir, tick])
+
+      useEffect(() => {
+        if (wide === false || mountedId === undefined) return undefined
+        const controller = new AbortController()
+        let timer = null
+        ;(async () => {
+          try {
+            const raw = await impl.current.watch(mountedId, dir, controller.signal)
+            const stream = raw !== null && raw !== undefined && typeof raw[Symbol.asyncIterator] === 'function'
+              ? raw
+              : (raw !== null && raw !== undefined && raw.stream !== undefined && typeof raw.stream[Symbol.asyncIterator] === 'function' ? raw.stream : null)
+            if (stream === null) return
+            for await (const frame of stream) {
+              if (controller.signal.aborted) break
+              // Directory consumers relist on every frame; coalesce bursts.
+              if (frame !== null && frame.kind === 'change' && timer === null) {
+                timer = setTimeout(() => {
+                  timer = null
+                  setTick(value => value + 1)
+                }, 150)
+              }
+            }
+          } catch {
+            // The stream refused (unsupported target, unknown lifetime shape,
+            // or abort): auto-refresh is off, the reload button still works.
+          }
+        })()
+        return () => {
+          controller.abort()
+          if (timer !== null) clearTimeout(timer)
+        }
+      }, [wide, mountedId, dir])
+
+      useEffect(() => {
+        if (wide === false) return undefined
+        const scrollport = document.querySelector('[data-sidebar-scrollport]')
+        if (scrollport === null) return undefined
+        // Structural climb over the official layout: scrollport → scroll
+        // region → the sidebar column. Read-only traversal; markup order is
+        // SidebarRoot's own.
+        const region = scrollport.parentElement
+        const column = region === null ? null : region.parentElement
+        if (column === null || column === undefined) return undefined
+        const measure = () => {
+          const footEl = rootRef.current
+          const listEl = listRef.current
+          const columnHeight = column.clientHeight
+          if (columnHeight === 0 || footEl === null || listEl === null) return
+          const footTotal = footEl.clientHeight
+          const listNow = listEl.clientHeight
+          if (footTotal === 0) return
+          // The section's share is the column's bottom third; the list takes
+          // it minus this pane's own chrome (header + path line + paddings,
+          // read live rather than estimated).
+          const chrome = footTotal - listNow
+          setBrowseCap(Math.max(180, Math.round(columnHeight / 3 - chrome)))
+        }
+        measure()
+        const observer = new ResizeObserver(measure)
+        observer.observe(column)
+        observer.observe(region)
+        return () => observer.disconnect()
+      }, [wide])
+
+      if (wide === false) return null
+      // A cwd that cannot be read (a Session mid-teardown, say) only hides the
+      // dragging: the list stays, its rows just stop being draggable.
+      let cwd
+      if (mountedId !== undefined) {
+        try {
+          cwd = cwdOf(mountedId)
+        } catch (error) {
+          console.warn('workspace-file-drag: could not read the Session directory', error)
+        }
+      }
+      const upDir = dir === '' ? undefined : dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
+      const rows = []
+      if (upDir !== undefined) {
+        rows.push(h('li', { key: '..' },
+          h('button', { type: 'button', className: 'wfd-row', onClick: () => { setDir(upDir) } },
+            h('span', { className: 'wfd-up' }, '..')),
+        ))
+      }
+      if (snap.kind === 'ready') {
+        for (const entry of orderedEntries(snap.listing.entries)) {
+          const relative = snap.listing.path === '' ? entry.name : snap.listing.path + '/' + entry.name
+          const absolute = absolutePathOf(cwd, relative)
+          const draggable = absolute !== undefined && (entry.type === 'file' || entry.type === 'directory')
+          rows.push(h('li', {
+            key: relative,
+            'data-files-entry': entry.type,
+            'data-files-path': draggable ? absolute : undefined,
+            draggable: draggable || undefined,
+            title: draggable ? t('row.dragHint') : undefined,
+          }, h('button', {
+            type: 'button',
+            className: 'wfd-row',
+            onClick: () => {
+              if (entry.type === 'directory') setDir(relative)
+              else if (entry.type === 'file') openFile(mountedId, relative)
+            },
+          },
+          entry.type === 'directory' ? FOLDER_GLYPH : entry.type === 'file' ? FILE_GLYPH : null,
+          h('span', { className: 'wfd-name' }, entry.name)),
+          ))
+        }
+      }
+      const titleText = dir === '' ? t('footer.label') : t('footer.label') + ' · ' + dir
+      // The section's path line, in the official tree's spelling: the Session's
+      // working directory joined with the listed directory. It doubles as the
+      // cwd diagnostic: absent while no working directory resolves.
+      const rootPath = cwd === undefined ? undefined : cwd.replace(/[/\\]+$/, '')
+      const fullPath = rootPath === undefined ? undefined : (dir === '' ? rootPath : rootPath + '/' + dir)
+      return h('div', { className: 'wfd-foot', ref: rootRef },
+        h('style', null, FOOT_STYLES),
+        h('div', { className: 'wfd-head' },
+          h('button', {
+            type: 'button', className: 'wfd-fold', 'data-collapsed': collapsed || undefined,
+            'aria-expanded': collapsed ? 'false' : 'true',
+            title: collapsed ? t('list.expand') : t('list.collapse'),
+            onClick: () => setCollapsed(value => !value),
+          },
+          h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+            h('path', { d: 'M4 6l4 4 4-4', strokeLinecap: 'round', strokeLinejoin: 'round' })),
+          h('span', { className: 'wfd-title' }, titleText)),
+          h('button', {
+            type: 'button', className: 'wfd-reload', 'aria-label': t('list.reload'), title: t('list.reload'),
+            onClick: () => setTick(value => value + 1),
+          }, h('svg', { viewBox: '0 0 20 20', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+              h('path', { d: 'M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3h-3' }))),
+        ),
+        collapsed === false && fullPath !== undefined && h('div', { className: 'wfd-path', title: fullPath }, fullPath),
+        collapsed === false && h('ul', { ref: listRef, className: 'wfd-list', style: browseCap === undefined ? undefined : { maxHeight: browseCap + 'px' } },
+          snap.kind === 'idle' && h('li', null, h('p', { className: 'wfd-note' }, t('list.noSession'))),
+          snap.kind === 'loading' && h('li', null, h('p', { className: 'wfd-note' }, t('list.loading'))),
+          snap.kind === 'failed' && h('li', null, h('p', { className: 'wfd-note' }, snap.message)),
+          snap.kind === 'ready' && snap.listing.entries.length === 0 && upDir === undefined
+            && h('li', null, h('p', { className: 'wfd-note' }, t('list.empty'))),
+          rows,
+          snap.kind === 'ready' && snap.listing.truncated
+            && h('li', null, h('p', { className: 'wfd-note' }, t('list.truncated'))),
+        ),
+      )
+    }
+
+    /**
+     * Track file rows dragged from the sidebar tree while composers are
+     * registered. Document listeners exist only while at least one composer
+     * is registered.
+     */
+    function createFileDragTracker(accepts) {
+      const store = createStore(undefined)
+      const composers = new Map()
+      let uninstall
+
+      const start = (event) => {
+        if (event.defaultPrevented) return
+        const row = event.target && event.target.closest ? event.target.closest(ROW_SELECTOR) : null
+        if (row === null) return
+        const path = row.getAttribute('data-files-path')
+        const kind = row.getAttribute('data-files-entry')
+        const transfer = event.dataTransfer
+        if (path === null || path === '' || transfer === null) return
+        const mention = formatFileMention(path, kind)
+        if (mention === undefined) return
+        transfer.setData(FILE_DRAG_TYPE, JSON.stringify({ path, kind }))
+        transfer.setData('text/plain', mention)
+        transfer.effectAllowed = 'copy'
+        // One target per Session: every composer of a Session edits the same draft.
+        const targets = []
+        const seen = new Set()
+        for (const [card, sessionId] of composers) {
+          const rect = card.getBoundingClientRect()
+          // The card must be on top at its own center, not counting drop targets:
+          // a target left by a drag whose end was missed stays until the next
+          // mouse move, and a masked or off-screen card is not hit at all.
+          const top = card.ownerDocument.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+            .find((element) => element.closest('[data-drop-zone]') === null)
+          if (top === undefined || !card.contains(top) || seen.has(sessionId)) continue
+          if (!showsEditableDraft(card) || !accepts(sessionId)) continue
+          seen.add(sessionId)
+          targets.push({ sessionId, left: rect.left, top: rect.top, width: rect.width, height: rect.height })
+        }
+        store.set(targets.length === 0 ? undefined : {
+          info: { path, kind, mention, label: baseName(path) },
+          targets,
+        })
+      }
+      const end = () => { store.set(undefined) }
+      // A source row removed mid-drag fires dragend on a detached node; the
+      // first button-free mouse move after the drag clears the targets instead.
+      const move = (event) => { if (event.buttons === 0) end() }
+
+      const install = (doc) => {
+        doc.addEventListener('dragstart', start)
+        doc.addEventListener('dragend', end)
+        doc.addEventListener('drop', end)
+        doc.addEventListener('mousemove', move)
+        return () => {
+          doc.removeEventListener('dragstart', start)
+          doc.removeEventListener('dragend', end)
+          doc.removeEventListener('drop', end)
+          doc.removeEventListener('mousemove', move)
+        }
+      }
+      const stop = () => {
+        if (uninstall !== undefined) {
+          uninstall()
+          uninstall = undefined
+        }
+        end()
+      }
+
+      return {
+        store,
+        register: (card, sessionId) => {
+          composers.set(card, sessionId)
+          if (uninstall === undefined) uninstall = install(card.ownerDocument)
+          return () => {
+            composers.delete(card)
+            if (composers.size === 0) stop()
+          }
+        },
+        editable: (composerId) => {
+          for (const [card, sessionId] of composers) {
+            if (sessionId === composerId && showsEditableDraft(card)) return true
+          }
+          return false
+        },
+        dispose: () => {
+          composers.clear()
+          stop()
+        },
+      }
+    }
+
+    /**
+     * Mark official tree rows draggable as they mount, without re-rendering
+     * them, and keep the mark in step with each row's kind. The hover title
+     * is the discoverability hint: the official tree advertises no drag.
+     */
+    function installRowDragEnabler(doc, t) {
+      const hint = t('row.dragHint')
+      const applyRow = (row) => {
+        const kind = row.getAttribute('data-files-entry')
+        if (kind === 'file' || kind === 'directory') {
+          if (row.getAttribute('draggable') !== 'true') {
+            row.setAttribute('draggable', 'true')
+            row.setAttribute('title', hint)
+          }
+        } else if (row.hasAttribute('draggable')) {
+          row.removeAttribute('draggable')
+          if (row.getAttribute('title') === hint) row.removeAttribute('title')
+        }
+      }
+      const sync = (node) => {
+        if (node === null || node.nodeType !== 1) return
+        if (typeof node.matches === 'function' && node.matches('li[data-files-entry]')) applyRow(node)
+        if (typeof node.querySelectorAll === 'function') {
+          for (const row of node.querySelectorAll('li[data-files-entry]')) applyRow(row)
+        }
+      }
+      sync(doc.body)
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          // A row React reuses in place can change kind without remounting
+          // (say a socket turning into a regular file), so attribute changes
+          // re-run the mark too — including unmarking a row that stopped
+          // being a file or directory.
+          if (record.type === 'attributes') sync(record.target)
+          for (const node of record.addedNodes) sync(node)
+        }
+      })
+      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-files-entry'] })
+      // The tree never owns these attributes, so unload must strip them or
+      // rows stay natively draggable with an empty payload.
+      return () => {
+        observer.disconnect()
+        for (const row of doc.querySelectorAll('li[data-files-entry]')) {
+          row.removeAttribute('draggable')
+          if (row.getAttribute('title') === hint) row.removeAttribute('title')
+        }
+      }
+    }
+
+    /**
+     * The panel list's fold controls, contributed to the sidebar's More menu.
+     * The shell hands every menu row the official pin mutation, so one row can
+     * fold the launcher rows into the menu — or bring them back — without
+     * touching the official rendering. The shell keeps pin choices in memory
+     * only: they reset when the app restarts, and the fixed panel (插件) always
+     * stays, both by the shell's own design.
+     */
+    function PanelFoldRow({ entries, onPinnedChange, onDismiss, t }) {
+      if (!Array.isArray(entries) || typeof onPinnedChange !== 'function') return null
+      const shown = entries.filter((entry) => entry !== null && entry !== undefined
+        && entry.id !== FIXED_PANEL_ID && entry.pinned === true)
+      const hidden = entries.filter((entry) => entry !== null && entry !== undefined
+        && entry.id !== FIXED_PANEL_ID && entry.pinned !== true)
+      const actions = []
+      if (shown.length > 0) {
+        actions.push({
+          key: 'fold', label: t('panels.fold'),
+          apply: () => { for (const entry of shown) onPinnedChange(entry.id, false) },
+        })
+      }
+      if (hidden.length > 0) {
+        actions.push({
+          key: 'unfold', label: t('panels.unfold'),
+          apply: () => { for (const entry of hidden) onPinnedChange(entry.id, true) },
+        })
+      }
+      if (actions.length === 0) return null
+      return h('div', null,
+        h('style', null, MENUROW_STYLES),
+        actions.map((action) => h('button', {
+          key: action.key, type: 'button', role: 'menuitem', className: 'wfd-menurow',
+          onClick: () => {
+            action.apply()
+            if (typeof onDismiss === 'function') onDismiss()
+          },
+        }, action.label)),
+      )
+    }
+
+    /** True once this plugin lifetime has auto-folded the panel launchers; the
+     * user's own pin choices afterwards are final until the app or this plugin
+     * reloads. */
+    let autoFoldDone = false
+
+    /**
+     * Fold every pinned panel launcher by clicking its official unpin button —
+     * the exact code path a manual click runs. The button is identified by
+     * structure, not by the shell's hashed classes: within one panel entry the
+     * launcher row's label is the panel name and the unpin action's label is
+     * the localized template ending with that name, so the entry's last
+     * labeled button whose label ends with the row's label is the unpin.
+     * Depends on the fold controls above being registered (they keep the
+     * shell's unpin buttons mounted) and on the official row markup keeping
+     * that shape and order; re-verify both after a shell upgrade.
+     * @returns how many launchers were folded.
+     */
+    function autoFoldPanels() {
+      const scrollport = document.querySelector('[data-sidebar-scrollport]')
+      const nav = scrollport === null ? null : scrollport.querySelector('nav')
+      if (nav === null) return 0
+      let folded = 0
+      // A snapshot: clicking unpin remounts the list, so live iteration would
+      // skip entries.
+      for (const entry of Array.from(nav.children)) {
+        if (!(entry instanceof HTMLElement)) continue
+        const buttons = entry.querySelectorAll('button[aria-label]')
+        if (buttons.length < 2) continue
+        const row = buttons[0]
+        const unpin = buttons[buttons.length - 1]
+        if (row === unpin) continue
+        const rowLabel = row.getAttribute('aria-label')
+        const unpinLabel = unpin.getAttribute('aria-label')
+        if (rowLabel === null || unpinLabel === null || rowLabel === unpinLabel) continue
+        if (!unpinLabel.endsWith(rowLabel)) continue
+        unpin.click()
+        folded += 1
+      }
+      return folded
+    }
+
+    /**
+     * Let a file row dropped on a composer insert an @path reference to it
+     * into the composer's draft.
+     */
+    function registerFileDrop(ctx, t) {
+      const inputOf = (sessionId) => {
+        const binding = ctx.sessions.binding(sessionId)
+        return binding === undefined ? undefined : ctx.conversation.input.for(binding.ctx)
+      }
+      const accepts = (composerId) => {
+        const input = inputOf(composerId)
+        return input !== undefined && input.canInsertReferences() === true
+      }
+      const drops = createFileDragTracker(accepts)
+      ctx.effect(() => drops.dispose, 'workspace-file-drag: drop tracking')
+
+      const zone = {
+        store: drops.store,
+        reference: (composerId, info) => {
+          const input = inputOf(composerId)
+          // A row released after its Session closed has no draft left to report into.
+          if (input === undefined) return
+          // The draft can become uneditable between dragstart and drop.
+          if (!drops.editable(composerId) || !input.canInsertReferences()) {
+            input.notify('error', t('drop.referenceFailed'))
+            return
+          }
+          // Focus first: it restores the draft's caret, which an edit made
+          // inside a drop event otherwise reads from the page selection.
+          input.focus()
+          const inserted = input.addReferences([{
+            source: 'reference', ref: info.mention, label: info.label,
+            appearance: info.kind === 'directory' ? 'folder' : 'file',
+            clipboardText: info.mention,
+          }])
+          if (!inserted) input.notify('error', t('drop.referenceFailed'))
+        },
+      }
+      ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+        name: 'conversation.input.overlay', id: 'workspace-file-drag',
+        inject: () => ({ registerComposer: drops.register }),
+      }, ComposerProbe))
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay', id: 'workspace-file-drag', locale: NS,
+        inject: () => zone,
+      }, ZoneLayer))
+      // The left sidebar's visible list: the workspace files in the foot, below
+      // the workspace list. The face wires the component to the official
+      // workspaceFiles Remote and the right Sidebar's preview route.
+      const mountedId = () => {
+        try {
+          const value = ctx.sidebarRight.mounted.getSnapshot()
+          return typeof value === 'string' ? value : undefined
+        } catch {
+          return undefined
+        }
+      }
+      // list and changes both name their target by the absolute path of the
+      // Session's workspace root (the official tree keys every level by the
+      // absolute directory), while the listing ANSWER reports the directory as
+      // a workspace-relative path — '' at the root — which the component reads.
+      const absoluteOf = (sessionId, relative) => {
+        const cwd = sessionDirectoryOf(ctx.sessions, sessionId)
+        if (cwd === undefined || cwd === '') return undefined
+        const root = cwd.replace(/[/\\]+$/, '')
+        return relative === '' ? root : root + '/' + String(relative).replace(/^[/\\]+/, '')
+      }
+      const face = {
+        getMounted: mountedId,
+        subscribeMounted: (listener) => ctx.sidebarRight.mounted.subscribe(() => { listener(mountedId()) }),
+        cwdOf: (sessionId) => sessionDirectoryOf(ctx.sessions, sessionId),
+        // A Remote call never rejects — the result carries the failure — so the
+        // envelope is unwrapped here: ok resolves to the listing (whose own
+        // relative path stands in when the Host omits it), failure rejects
+        // with its message.
+        list: async (sessionId, path, signal) => {
+          const absolute = absoluteOf(sessionId, path)
+          if (absolute === undefined) throw new Error('no working directory for this session')
+          const result = await ctx.remote.workspaceFiles.list(sessionId, absolute, signal)
+          if (result.ok !== true) {
+            const failure = result.error
+            throw new Error(failure === undefined || failure === null ? 'listing failed' : String((failure && failure.message) || failure))
+          }
+          const value = result.value
+          return { path: value.path !== undefined ? value.path : path, entries: value.entries, truncated: value.truncated === true }
+        },
+        // The stream supervisor owns the RPC lifetime (the official tree's
+        // createWatch shape): ready frames settle the watch, change frames are
+        // the relist cue, and dispose follows the caller's signal. Without a
+        // working directory there is nothing to watch; the caller degrades to
+        // its reload button.
+        watch: async function* (sessionId, path, signal) {
+          const absolute = absoluteOf(sessionId, path)
+          if (absolute === undefined) return
+          const stream = ctx.remote.$stream({
+            name: 'workspace files ' + absolute,
+            open: (lifetime) => ctx.remote.workspaceFiles.changes(sessionId, absolute, lifetime),
+            ended: () => new Error('Directory watch ended: ' + absolute),
+          })
+          const abort = () => { void stream.dispose() }
+          signal.addEventListener('abort', abort, { once: true })
+          try {
+            for await (const item of stream) {
+              if (signal.aborted) return
+              if (item.value.kind === 'ready') item.accept()
+              yield item.value
+            }
+          } finally {
+            signal.removeEventListener('abort', abort)
+            await stream.dispose()
+          }
+        },
+        openFile: (sessionId, relativePath) => {
+          try {
+            ctx.sidebarRight.openResource(sessionFileAddressOf(sessionId, relativePath))
+          } catch (error) {
+            console.warn('workspace-file-drag: could not preview the file', error)
+          }
+        },
+      }
+      ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+        name: 'sidebar.footer.action', id: 'workspace-files', locale: NS,
+        inject: () => face,
+      }, WorkspaceFileList))
+    }
+
+    return {
+      inject: ['locale', 'slots'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, DICTS), 'workspace-file-drag: dictionaries')
+        const t = ctx.locale.bind(NS)
+        ctx.effect(() => installRowDragEnabler(document, t), 'workspace-file-drag: row drag enabler')
+        // The sidebar's More menu hands its rows the official pin mutation, so
+        // this one row folds the panel launcher block into the menu (and back)
+        // — the sanctioned way to shrink that block; the shell keeps the
+        // choices in memory, so they reset on restart.
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
+          name: 'sidebar.panellist.actions', id: 'workspace-file-fold', locale: NS,
+        }, PanelFoldRow)), 'workspace-file-drag: panel fold controls')
+        // 'sessions' is its own injectable service — the conversation module
+        // consumes it but does not provide it — so it must be named here too.
+        ctx.inject(['conversation', 'sessions', 'sidebarRight', 'remote', 'remote.workspaceFiles'], (dropCtx) => { registerFileDrop(dropCtx, t) })
+      },
+    }
+  },
+})
