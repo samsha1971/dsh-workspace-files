@@ -17,7 +17,7 @@
  * through conversation.input.addReferences.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-workspace-files',
+  id: 'dsh-workspace-filemanager',
   factory(require) {
     const React = require('react')
     const { useEffect, useRef, useState } = React
