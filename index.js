@@ -12,8 +12,8 @@
  * Remote surface with TypeScript decorators, and the build step turns those
  * decorators into a generated `./typert` artifact; a package authored directly
  * in JavaScript never runs that transform. `ctx.typert.register()` is the
- * documented entry for exactly this case — "hand-written wire schemas, tests,
- * non-loader compositions" — so the descriptors below are written out.
+ * documented entry for exactly this case 鈥?"hand-written wire schemas, tests,
+ * non-loader compositions" 鈥?so the descriptors below are written out.
  *
  * `@deepseek-ai/*` packages ship with dsh and resolve from the installation, so
  * this bundle declares no dependency on them.
@@ -123,7 +123,7 @@ const METHODS = {
  * Every path arrives in the same absolute-or-workspace-relative spelling the
  * official `workspaceFiles.list` speaks; the Host resolves it against the
  * Session's workspace root it holds. Nothing here grants access the composed
- * filesystem would refuse — `ctx.fs.resolve` and the sandbox policy still
+ * filesystem would refuse 鈥?`ctx.fs.resolve` and the sandbox policy still
  * decide, exactly as they do for the official reads.
  */
 export class WorkspaceFilesWrite {
@@ -200,9 +200,13 @@ export const inject = ['typert', 'fs']
  */
 export function apply(ctx) {
   const service = new WorkspaceFilesWrite(ctx)
-  ctx.set(NAMESPACE, service)
+  // `provide` declares and owns the property on this fiber and disposes it on
+  // unload; `set` only overwrites a service another fiber already provided.
+  ctx.provide(NAMESPACE, service)
   ctx.inject(['typert'], (scope) => {
     const info = createTypertRemoteInfo({ package: PACKAGE, methods: METHODS })
-    scope.typert.register({ package: PACKAGE, descriptors: info.descriptors })
+    // `typert.register()` takes generated schemas/invocations only; the Remote
+    // surface lives behind the `remotes` view.
+    scope.typert.remotes.register({ package: PACKAGE, descriptors: info.descriptors })
   })
 }
