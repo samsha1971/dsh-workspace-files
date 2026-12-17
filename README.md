@@ -19,9 +19,15 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin tha
 
 ## Install · 安装
 
-Install as a DSH bundle: from the plugin manager (**Plugins → Add plugin**) pointing at this repository, or with `dsh plugin add` from a clone of it.
+Install as a DSH bundle: from the plugin manager (**Plugins → Add plugin**) pointing at this repository, or with `dsh plugin add` from a clone of it. After its npm release, install with `dsh plugin add dsh-workspace-filemanager`.
 
-通过 DSH 插件管理器（**插件 → 添加插件**）指向本仓库安装，或克隆后用 `dsh plugin add` 安装。
+通过 DSH 插件管理器（**插件 → 添加插件**）指向本仓库安装，或克隆后用 `dsh plugin add` 安装。发布到 npm 后，也可用 `dsh plugin add dsh-workspace-filemanager` 安装。
+
+## Publish · 发布
+
+Run `npm login --registry=https://registry.npmjs.org/` once, then publish with `npm run release:npm`. The package is pinned to the official npm registry. Increase the package version in `package.json` before each later release.
+
+先运行一次 `npm login --registry=https://registry.npmjs.org/`，然后用 `npm run release:npm` 发布。包已固定发布到 npm 官方 registry。后续每次发布前，先递增 `package.json` 中的版本号。
 
 ## How it works · 实现方式
 

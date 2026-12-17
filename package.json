@@ -1,8 +1,17 @@
 {
-  "name": "dsh-workspace-files",
-  "version": "1.2.0",
-  "private": true,
+  "name": "dsh-workspace-filemanager",
+  "version": "1.2.1",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/samsha1971/dsh-workspace-files.git"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "release:npm": "npm publish"
+  },
   "engines": { "dsh": "^0.3.0-rc.2" },
   "exports": {
     ".": "./index.js",
