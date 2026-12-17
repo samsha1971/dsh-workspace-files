@@ -1,247 +1,193 @@
 /**
- * Host half of dsh-workspace-files.
- *
- * The Client's sidebar file manager needs mutations the official read-only
- * `workspaceFiles` Remote deliberately does not expose. This half adds one
- * sibling Remote namespace, `workspaceFilesWrite`, over the same composed
- * filesystem (`ctx.fs`) the official service uses, so every mutation inherits
- * the Session's sandbox policy and filesystem observation: a write here wakes
- * the official `changes` stream and the Client list relists by itself.
- *
- * Registration is hand-written on purpose. Official packages declare their
- * Remote surface with TypeScript decorators, and the build step turns those
- * decorators into a generated `./typert` artifact; a package authored directly
- * in JavaScript never runs that transform. `ctx.typert.remotes.register()` is
- * the documented entry for exactly this case — "hand-written wire schemas,
- * tests, non-loader compositions" — so the descriptors below are written out.
- *
- * `@deepseek-ai/*` packages ship with dsh and resolve from the installation, so
- * this bundle declares no dependency on them.
+ * Host-side file mutations for the sidebar. The official workspaceFiles
+ * service supplies the Session lookup and remains responsible for reads.
  */
+import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
+import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import z from '@deepseek-ai/schemastery'
+import { Buffer } from 'node:buffer'
+import { link, mkdir, rename, rm, unlink } from 'node:fs/promises'
 
-import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
-import { canonicalPath, writableRoots } from '@deepseek-ai/dsh-sandbox'
-import { mkdir, rename, rm } from 'node:fs/promises'
-import { sep } from 'node:path'
-
-/** The wire namespace this bundle owns. */
 const NAMESPACE = 'workspaceFilesWrite'
-/** The package name the Typert registry files these methods under. */
 const PACKAGE = 'dsh-workspace-files'
+const MIB = 1024 * 1024
 
-/**
- * One source-JSON codec: the validator's pass-through branch, so a value
- * crosses the wire as plain JSON and needs neither a `create()` factory nor a
- * generated type symbol.
- */
-function jsonCodec(jsonSchema) {
-  return { mode: 'src-json', jsonSchema }
-}
+export const Config = z.object({
+  maxUploadMiB: z.number().step(1).min(1).max(200).default(20),
+})
 
-/**
- * Describe one method of this namespace.
- * @param {string} description - one line Remote consumers and the Gateway read.
- * @param {object} resultSchema - JSON Schema of the resolved value.
- * @param {object[]} parameters - parameter descriptors in call order.
- */
-function method(description, resultSchema, parameters) {
+function codec(typeSymbol, validate) {
   return {
-    service: NAMESPACE,
-    description,
-    invocation: { kind: 'direct' },
-    parameters,
-    result: { ...jsonCodec(resultSchema), description },
-    sourceLocation: { file: 'index.js', line: 1, column: 1 },
+    mode: 'strict',
+    typeSymbol,
+    create: () => ({ parse(value) {
+      if (!validate(value)) throw new TypeError(`Invalid ${typeSymbol}`)
+      return value
+    } }),
   }
 }
 
-/** A string parameter carrying its wire field. */
-function text(name) {
-  return { name, wire: name, source: 'json', codec: jsonCodec({ type: 'string' }) }
+const stringCodec = codec('dsh-workspace-files#String', value => typeof value === 'string' && value.length > 0)
+const sessionCodec = codec('@deepseek-ai/dsh-session/types#SessionId', value => typeof value === 'string' && value.length > 0)
+const base64Codec = codec('dsh-workspace-files#Base64', value => typeof value === 'string')
+const booleanCodec = codec('dsh-workspace-files#Boolean', value => typeof value === 'boolean')
+const scopeParameter = {
+  name: 'scope', wire: 'workspaceFileScopeId', source: 'lookup',
+  lookup: 'workspaceFileScope', codec: sessionCodec,
+}
+const pathParameter = name => ({ name, wire: name, source: 'json', codec: stringCodec })
+const parameter = (name, valueCodec) => ({ name, wire: name, source: 'json', codec: valueCodec })
+
+const descriptors = [
+  ['uploadLimits', []],
+  ['writeFile', [scopeParameter, pathParameter('path'), parameter('data', base64Codec)]],
+  ['makeDirectory', [scopeParameter, pathParameter('path')]],
+  ['move', [scopeParameter, pathParameter('from'), pathParameter('to')]],
+  ['deleteEntry', [scopeParameter, pathParameter('path'), parameter('recursive', booleanCodec)]],
+].map(([method, parameters]) => ({
+  id: `${PACKAGE}#${NAMESPACE}/${method}`,
+  service: NAMESPACE,
+  namespace: NAMESPACE,
+  method,
+  invocation: { kind: 'direct' },
+  parameters,
+  result: { mode: 'src-json' },
+}))
+
+function partsOf(path) {
+  if (typeof path !== 'string' || path.length === 0 || path.includes('\\') || path.includes('\0')) {
+    throw new Error('Invalid workspace path')
+  }
+  const parts = path.split('/')
+  if (parts.some(part => part === '' || part === '.' || part === '..' || part.includes(':'))) {
+    throw new Error('Invalid workspace path')
+  }
+  return parts
 }
 
-/**
- * Re-apply the sandbox decision for a path the composed filesystem is not
- * itself asked to mutate.
- *
- * `writeBytes`, `moveFile` and `deleteFile` each fence themselves, but the
- * composed filesystem offers no directory create, directory rename or
- * recursive directory remove — so those three go through `node:fs` directly,
- * and without this check they would be the one way past the Session's policy.
- * The fence mirrors the one those methods apply: `read-only` denies, and
- * `workspace-write` requires containment under a writable root.
- *
- * @param ctx - Host plugin context carrying the composed filesystem.
- * @param target - a target the composed filesystem already resolved.
- * @throws when the Session's policy refuses a mutation at that path.
- */
-function assertWritable(ctx, target) {
-  const policy = ctx.sandboxPolicy.resolve()
-  if (policy.mode === 'danger-full-access') return
-  if (policy.mode === 'read-only') {
-    throw new Error(`cannot write "${target.displayPath}": file access denied under read-only mode`)
-  }
-  const fresh = canonicalPath(ctx.fs.processPath(target))
-  for (const root of writableRoots(policy)) {
-    const under = canonicalPath(root)
-    if (fresh === under || fresh.startsWith(under.endsWith('\\') || under.endsWith('/') ? under : `${under}${sep}`)) return
-  }
-  throw new Error(`cannot write "${target.displayPath}": file access denied under workspace-write mode`)
-}
-
-/**
- * The descriptors handed to the Typert registry.
- *
- * No method declares cancellation: the Client's calls are short filesystem
- * mutations, and the Gateway supplies its own call lifetime regardless.
- */
-const METHODS = {
-  [`${NAMESPACE}/writeFile`]: method(
-    'Write one workspace file, replacing an existing file of the same path.',
-    { type: 'object', properties: { bytes: { type: 'number' } }, required: ['bytes'] },
-    [
-      text('sessionId'),
-      text('path'),
-      {
-        name: 'data',
-        wire: 'data',
-        source: 'json',
-        codec: jsonCodec({ type: 'array', items: { type: 'number' } }),
-      },
-    ],
-  ),
-  [`${NAMESPACE}/makeDirectory`]: method(
-    'Create one workspace directory, with its parents.',
-    {
-      type: 'object',
-      properties: { created: { type: 'boolean' }, existing: { type: 'string' } },
-      required: ['created'],
-    },
-    [text('sessionId'), text('path')],
-  ),
-  [`${NAMESPACE}/move`]: method(
-    'Rename or move one workspace file or directory.',
-    {
-      type: 'object',
-      properties: { moved: { type: 'boolean' }, reason: { type: 'string' } },
-      required: ['moved'],
-    },
-    [text('sessionId'), text('from'), text('to')],
-  ),
-  [`${NAMESPACE}/remove`]: method(
-    'Remove one workspace file, or one directory and everything below it.',
-    {
-      type: 'object',
-      properties: { removed: { type: 'boolean' }, reason: { type: 'string' } },
-      required: ['removed'],
-    },
-    [
-      text('sessionId'),
-      text('path'),
-      {
-        name: 'recursive',
-        wire: 'recursive',
-        source: 'json',
-        codec: jsonCodec({ type: 'boolean' }),
-      },
-    ],
-  ),
-}
-
-/**
- * Workspace file mutations for one Session.
- *
- * Every path arrives in the same absolute-or-workspace-relative spelling the
- * official `workspaceFiles.list` speaks; the Host resolves it against the
- * Session's workspace root it holds. Nothing here grants access the composed
- * filesystem would refuse 鈥?`ctx.fs.resolve` and the sandbox policy still
- * decide, exactly as they do for the official reads.
- */
-export class WorkspaceFilesWrite {
-  /**
-   * @param {object} ctx - Host context carrying the composed filesystem.
-   */
-  constructor(ctx) {
-    this.ctx = ctx
+export class WorkspaceFilesWrite extends TypertRemoteService {
+  constructor(ctx, config) {
+    const { maxUploadMiB } = Config(config)
+    super(ctx, NAMESPACE)
+    this.maxUploadBytes = maxUploadMiB * MIB
   }
 
-  /** Write one file, replacing any existing file at that path. */
-  async writeFile(sessionId, path, data) {
-    const bytes = data instanceof Uint8Array ? data : Uint8Array.from(data)
-    const target = await this.ctx.fs.resolve(path)
-    const info = await this.ctx.fs.stat(target)
-    // A guarded create names the absent observation; a write over an existing
-    // file names the version it replaces.
-    const expected = info === undefined
-      ? { kind: 'createIfAbsent' }
-      : { kind: 'replaceIfVersion', version: info.version }
-    await this.ctx.fs.writeBytes(target, bytes, expected)
-    return { bytes: bytes.byteLength }
+  uploadLimits() {
+    return { maxUploadBytes: this.maxUploadBytes }
   }
 
-  /** Create one directory, with its parents, when it is not there yet. */
-  async makeDirectory(sessionId, path) {
-    const target = await this.ctx.fs.resolve(path)
-    const info = await this.ctx.fs.stat(target)
-    if (info !== undefined) {
-      if (info.type === 'directory') return { created: false }
-      return { created: false, existing: info.type }
+  async context(scope) {
+    const { ctx } = this
+    if (!(ctx.fs instanceof LocalFileSystem)) throw new Error('File management requires a local workspace')
+    const session = ctx.sessions.get(scope.sessionId)
+    if (session === undefined) throw new Error('File management requires an active session')
+    const policy = ctx.sandboxPolicy.resolve({ session })
+    if (policy.mode === 'read-only') throw new Error('The session is read-only')
+    const root = await ctx.fs.resolve(scope.workspaceRoot)
+    const policyRoot = await ctx.fs.resolve(policy.workspaceRoot)
+    if (root.targetKey !== policyRoot.targetKey) throw new Error('The session workspace has changed')
+    return { root, policy, cwd: scope.workspaceRoot }
+  }
+
+  async target(context, path) {
+    partsOf(path)
+    const target = await this.ctx.fs.resolve(path, { cwd: context.cwd })
+    if (!this.ctx.fs.contains(context.root, target) || target.targetKey === context.root.targetKey) {
+      throw new Error('Path must be inside the session workspace')
     }
-    assertWritable(this.ctx, target)
-    await mkdir(this.ctx.fs.processPath(target), { recursive: true })
+    // Never mutate through a symlink, including a final symlink to a file.
+    let prefix = ''
+    for (const part of partsOf(path)) {
+      prefix = prefix === '' ? part : `${prefix}/${part}`
+      const info = await this.ctx.fs.lstat(prefix, { cwd: context.cwd })
+      if (info?.type === 'symlink') throw new Error('File management through symbolic links is not supported')
+    }
+    return target
+  }
+
+  async writeFile(scope, path, data) {
+    if (typeof data !== 'string') throw new Error('Invalid Base64 file data')
+    const tooLarge = () => new Error(`File exceeds the ${this.maxUploadBytes / MIB} MiB upload limit`)
+    if (data.length > 4 * Math.ceil(this.maxUploadBytes / 3)) throw tooLarge()
+    const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+    if (data.length % 4 !== 0 || /[^A-Za-z0-9+/]/u.test(data.slice(0, data.length - padding))) {
+      throw new Error('Invalid Base64 file data')
+    }
+    if (data.length / 4 * 3 - padding > this.maxUploadBytes) throw tooLarge()
+    const context = await this.context(scope)
+    const target = await this.target(context, path)
+    const bytes = Buffer.from(data, 'base64')
+    await this.ctx.fs.writeBytes(target, bytes, { kind: 'createIfAbsent' }, undefined, context.policy)
+    return { bytes: bytes.length }
+  }
+
+  async makeDirectory(scope, path) {
+    const context = await this.context(scope)
+    const target = await this.target(context, path)
+    const existing = await this.ctx.fs.stat(target)
+    if (existing !== undefined) {
+      if (existing.type !== 'directory') throw new Error('The destination already exists and is not a directory')
+      return { created: false }
+    }
+    await mkdir(this.ctx.fs.processPath(target))
     return { created: true }
   }
 
-  /** Rename or move one file or directory inside the workspace. */
-  async move(sessionId, from, to) {
-    const source = await this.ctx.fs.resolve(from)
-    const destination = await this.ctx.fs.resolve(to)
-    const info = await this.ctx.fs.stat(source)
-    if (info === undefined) return { moved: false, reason: 'missing' }
-    if (info.type === 'directory') {
-      // `moveFile` publishes a regular file; a directory rename is a plain
-      // rename, so it re-applies the policy itself.
-      assertWritable(this.ctx, source)
-      assertWritable(this.ctx, destination)
-      await rename(this.ctx.fs.processPath(source), this.ctx.fs.processPath(destination))
-      return { moved: true }
+  async move(scope, from, to) {
+    const fromParts = partsOf(from)
+    const toParts = partsOf(to)
+    if (fromParts.slice(0, -1).join('/') !== toParts.slice(0, -1).join('/')) {
+      throw new Error('Only renaming within the same directory is supported')
     }
-    await this.ctx.fs.moveFile(source, destination, {})
+    const context = await this.context(scope)
+    const source = await this.target(context, from)
+    const destination = await this.target(context, to)
+    const info = await this.ctx.fs.stat(source)
+    if (info === undefined) throw new Error('The source no longer exists')
+    if (await this.ctx.fs.lstat(to, { cwd: context.cwd }) !== undefined) throw new Error('The destination already exists')
+    const sourcePath = this.ctx.fs.processPath(source)
+    const destinationPath = this.ctx.fs.processPath(destination)
+    if (info.type === 'directory') {
+      await rename(sourcePath, destinationPath)
+    } else if (info.type === 'file') {
+      await link(sourcePath, destinationPath)
+      try {
+        await unlink(sourcePath)
+      } catch (error) {
+        throw new Error(`The destination was created but the source could not be removed: ${error.message}`)
+      }
+    } else {
+      throw new Error('Only regular files and directories can be renamed')
+    }
     return { moved: true }
   }
 
-  /** Remove one file, or one directory with everything below it. */
-  async remove(sessionId, path, recursive) {
-    const target = await this.ctx.fs.resolve(path)
+  async deleteEntry(scope, path, recursive) {
+    const context = await this.context(scope)
+    const target = await this.target(context, path)
     const info = await this.ctx.fs.stat(target)
-    if (info === undefined) return { removed: false, reason: 'missing' }
+    if (info === undefined) throw new Error('The target no longer exists')
     if (info.type === 'directory') {
-      if (recursive !== true) return { removed: false, reason: 'directory' }
-      assertWritable(this.ctx, target)
-      await rm(this.ctx.fs.processPath(target), { recursive: true, force: true })
-      return { removed: true }
+      if (recursive !== true) throw new Error('Directory deletion requires confirmation')
+      await rm(this.ctx.fs.processPath(target), { recursive: true })
+    } else if (info.type === 'file') {
+      await this.ctx.fs.deleteFile(target, { version: info.version }, undefined, context.policy)
+    } else {
+      throw new Error('Only regular files and directories can be deleted')
     }
-    await this.ctx.fs.deleteFile(target, { version: info.version })
     return { removed: true }
   }
 }
 
-/** The Host services this bundle needs before it activates. */
-export const inject = ['typert', 'fs', 'sandboxPolicy']
+export const inject = ['typert', 'fs', 'sandboxPolicy', 'sessions', 'workspaceFiles']
 
-/**
- * Mount the write namespace for this profile.
- * @param {object} ctx - Host plugin context.
- */
-export function apply(ctx) {
-  const service = new WorkspaceFilesWrite(ctx)
-  // `provide` declares and owns the property on this fiber and disposes it on
-  // unload; `set` only overwrites a service another fiber already provided.
-  ctx.provide(NAMESPACE, service)
-  ctx.inject(['typert'], (scope) => {
-    const info = createTypertRemoteInfo({ package: PACKAGE, methods: METHODS })
-    // `typert.register()` takes generated schemas/invocations only; the Remote
-    // surface lives behind the `remotes` view.
-    scope.typert.remotes.register({ package: PACKAGE, descriptors: info.descriptors })
+export function apply(ctx, config) {
+  new WorkspaceFilesWrite(ctx, config)
+  ctx.typert.register({
+    package: PACKAGE,
+    face: 'host',
+    schemas: [],
+    invocations: descriptors,
+    model: { services: [], events: [], objects: [] },
   })
 }

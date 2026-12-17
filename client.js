@@ -32,6 +32,31 @@ window.__ModuleLoader__.load({
     /** Tree rows that can carry a mention: the official tree's own attributes. */
     const ROW_SELECTOR = 'li[data-files-entry="file"], li[data-files-entry="directory"]'
 
+    // The Host owns validation; the Client mounts the same wire signature so
+    // the Gateway can expose the plugin's namespace.
+    const wireCodec = typeSymbol => ({ mode: 'strict', typeSymbol, create: () => ({ parse: value => value }) })
+    const wireScope = {
+      name: 'scope', wire: 'workspaceFileScopeId', source: 'lookup', lookup: 'workspaceFileScope',
+      codec: wireCodec('@deepseek-ai/dsh-session/types#SessionId'),
+    }
+    const wireField = (name, type) => ({
+      name, wire: name, source: 'json', codec: wireCodec('dsh-workspace-files#' + type),
+    })
+    const WRITE_REMOTE = {
+      package: 'dsh-workspace-files',
+      descriptors: [
+        ['uploadLimits', []],
+        ['writeFile', [wireScope, wireField('path', 'String'), wireField('data', 'Base64')]],
+        ['makeDirectory', [wireScope, wireField('path', 'String')]],
+        ['move', [wireScope, wireField('from', 'String'), wireField('to', 'String')]],
+        ['deleteEntry', [wireScope, wireField('path', 'String'), wireField('recursive', 'Boolean')]],
+      ].map(([method, parameters]) => ({
+        id: 'dsh-workspace-files#workspaceFilesWrite/' + method,
+        service: 'workspaceFilesWrite', namespace: 'workspaceFilesWrite', method,
+        invocation: { kind: 'direct' }, parameters, result: { mode: 'src-json' },
+      })),
+    }
+
     const DICTS = {
       en: {
         'drop.reference': 'Reference this file',
@@ -49,6 +74,22 @@ window.__ModuleLoader__.load({
         'panels.fold': 'Fold panel launchers',
         'panels.unfold': 'Show panel launchers',
         'list.reload': 'Reload',
+        'manage.upload': 'Upload files',
+        'manage.uploadFolder': 'Upload folder',
+        'manage.mkdir': 'New folder',
+        'manage.folderName': 'Folder name',
+        'manage.rename': 'Rename',
+        'manage.renamePrompt': 'New name',
+        'manage.cancel': 'Cancel',
+        'manage.invalidName': 'Enter a single file or folder name',
+        'manage.delete': 'Delete',
+        'manage.confirmDelete': 'Delete this item? Folders and all their contents will be permanently deleted.',
+        'manage.busy': 'Working…',
+        'manage.tooLarge': 'File exceeds the {limit} MiB limit',
+        'manage.readFailed': 'Could not read the selected file',
+        'manage.exists': 'A folder with this name already exists',
+        'manage.changed': 'The session or directory changed; upload stopped',
+        'manage.failed': 'Some files could not be uploaded',
       },
       zh: {
         'drop.reference': '引用此文件',
@@ -66,6 +107,22 @@ window.__ModuleLoader__.load({
         'panels.fold': '折叠全部面板入口',
         'panels.unfold': '恢复全部面板入口',
         'list.reload': '刷新',
+        'manage.upload': '上传文件',
+        'manage.uploadFolder': '上传文件夹',
+        'manage.mkdir': '新建文件夹',
+        'manage.folderName': '文件夹名称',
+        'manage.rename': '重命名',
+        'manage.renamePrompt': '新名称',
+        'manage.cancel': '取消',
+        'manage.invalidName': '请输入单个文件或文件夹名称',
+        'manage.delete': '删除',
+        'manage.confirmDelete': '确定删除此项？文件夹及其全部内容将被永久删除。',
+        'manage.busy': '正在处理…',
+        'manage.tooLarge': '文件超过 {limit} MiB 限制',
+        'manage.readFailed': '无法读取所选文件',
+        'manage.exists': '同名文件夹已存在',
+        'manage.changed': '会话或目录已切换，上传已停止',
+        'manage.failed': '部分文件上传失败',
       },
     }
 
@@ -134,6 +191,18 @@ window.__ModuleLoader__.load({
       '.wfd-path{flex:none;overflow:hidden;margin:2px 0 0;padding:4px 8px;font-size:11px;',
       'color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-overflow:ellipsis;user-select:none}',
       '.wfd-entry{position:relative}',
+      '.wfd-actions{display:flex;gap:4px;padding:2px 6px}',
+      '.wfd-action{padding:2px 5px;border:0;border-radius:var(--dsw-radius-md);background:transparent;',
+      'color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}',
+      '.wfd-action:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+      '.wfd-action:disabled{opacity:.5;cursor:default}',
+      '.wfd-rename{align-items:center}',
+      '.wfd-rename input{flex:1;min-width:0;padding:4px 6px;border:1px solid var(--dsw-alias-border-l2);',
+      'border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:12px}',
+      '.wfd-row-actions{position:absolute;right:30px;top:50%;transform:translateY(-50%);display:flex;',
+      'background:var(--dsw-alias-bg-base);opacity:0;pointer-events:none}',
+      '.wfd-entry:hover .wfd-row-actions,.wfd-entry:focus-within .wfd-row-actions{opacity:1;pointer-events:auto}',
+      '.wfd-error{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary)}',
       '.wfd-at{position:absolute;top:50%;right:4px;transform:translate(4px,-50%);display:flex;align-items:center;justify-content:center;',
       'width:24px;height:24px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);',
       'background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:0;pointer-events:none;',
@@ -246,6 +315,20 @@ window.__ModuleLoader__.load({
       return cwd.replace(/[/\\]+$/, '') + '/' + relative
     }
 
+    function readBase64(file, t) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          const value = reader.result
+          const comma = typeof value === 'string' ? value.indexOf(',') : -1
+          if (comma < 0) reject(new Error(t('manage.readFailed')))
+          else resolve(value.slice(comma + 1))
+        }
+        reader.onerror = reader.onabort = () => reject(new Error(t('manage.readFailed')))
+        reader.readAsDataURL(file)
+      })
+    }
+
     /** A minimal observable store; listeners receive each new value. */
     function createStore(initial) {
       let value = initial
@@ -343,7 +426,7 @@ window.__ModuleLoader__.load({
      * tree. The `changes` stream of the current directory relists it on disk
      * edits; without a stream, the reload button still works.
      */
-    function WorkspaceFileList({ wide, getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference, t }) {
+    function WorkspaceFileList({ wide, getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference, manage, t }) {
       const impl = useRef({ getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference })
       impl.current = { getMounted, subscribeMounted, cwdOf, list, watch, openFile, reference }
       const [mountedId, setMountedId] = useState(() => getMounted())
@@ -351,6 +434,13 @@ window.__ModuleLoader__.load({
       const [tick, setTick] = useState(0)
       const [snap, setSnap] = useState(() => ({ kind: 'loading' }))
       const [collapsed, setCollapsed] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [message, setMessage] = useState('')
+      const [renameDraft, setRenameDraft] = useState(undefined)
+      const uploadFiles = useRef(null)
+      const uploadFolder = useRef(null)
+      const current = useRef({ mountedId, dir })
+      current.current = { mountedId, dir }
       // The fixed cap, in px: this section takes the bottom third of the
       // sidebar column, whatever the session list above does. The column's
       // height is frame-set, so the measure never feeds back into itself.
@@ -377,6 +467,75 @@ window.__ModuleLoader__.load({
       }, [wide])
 
       useEffect(() => subscribeMounted(setMountedId), [subscribeMounted])
+      useEffect(() => { setRenameDraft(undefined) }, [mountedId, dir, wide, collapsed])
+
+      const run = async (operation) => {
+        setBusy(true)
+        setMessage('')
+        try {
+          await operation()
+        } catch (error) {
+          setMessage(String((error && error.message) || error))
+        } finally {
+          setBusy(false)
+          setTick(value => value + 1)
+        }
+      }
+
+      const childPath = (parent, name) => parent === '' ? name : parent + '/' + name
+      const activeRename = renameDraft?.sessionId === mountedId && renameDraft?.dir === dir ? renameDraft : undefined
+      const submitRename = (event) => {
+        event.preventDefault()
+        if (busy || activeRename === undefined) return
+        const { sessionId, listingPath, path, originalName, name } = activeRename
+        if (name === originalName) return
+        if (!name.trim() || name === '.' || name === '..' || /[/\\:\0]/u.test(name)) {
+          setMessage(t('manage.invalidName'))
+          return
+        }
+        void run(async () => {
+          await manage.move(sessionId, path, childPath(listingPath, name))
+          setRenameDraft(undefined)
+        })
+      }
+
+      const upload = (files, directory) => {
+        const session = mountedId
+        const parent = dir
+        if (session === undefined || files.length === 0) return
+        void run(async () => {
+          const { maxUploadBytes } = await manage.uploadLimits()
+          const created = new Set()
+          const failures = []
+          for (const file of files) {
+            if (current.current.mountedId !== session || current.current.dir !== parent) {
+              failures.push(t('manage.changed'))
+              break
+            }
+            const relative = directory ? file.webkitRelativePath : file.name
+            try {
+              if (!relative) throw new Error('Invalid upload path')
+              if (file.size > maxUploadBytes) throw new Error(t('manage.tooLarge', { limit: maxUploadBytes / (1024 * 1024) }))
+              const names = relative.split('/')
+              const name = names.pop()
+              let destination = parent
+              for (const segment of names) {
+                destination = childPath(destination, segment)
+                if (!created.has(destination)) {
+                  await manage.mkdir(session, destination)
+                  created.add(destination)
+                }
+              }
+              const data = await readBase64(file, t)
+              if (current.current.mountedId !== session || current.current.dir !== parent) throw new Error(t('manage.changed'))
+              await manage.write(session, childPath(destination, name), data)
+            } catch (error) {
+              failures.push(relative + ': ' + String((error && error.message) || error))
+            }
+          }
+          if (failures.length > 0) throw new Error(t('manage.failed') + '\n' + failures.join('\n'))
+        })
+      }
 
       useEffect(() => {
         if (wide === false || mountedId === undefined) {
@@ -514,6 +673,28 @@ window.__ModuleLoader__.load({
           },
           entry.type === 'directory' ? FOLDER_GLYPH : entry.type === 'file' ? FILE_GLYPH : null,
           h('span', { className: 'wfd-name' }, entry.name)),
+          draggable && mountedId !== undefined && h('span', { className: 'wfd-row-actions' },
+            h('button', {
+              type: 'button', className: 'wfd-action', disabled: busy,
+              title: t('manage.rename'), 'aria-label': t('manage.rename') + ': ' + entry.name,
+              onClick: () => {
+                setMessage('')
+                setRenameDraft({
+                  sessionId: mountedId, dir, listingPath: snap.listing.path, path: relative,
+                  originalName: entry.name, name: entry.name,
+                })
+              },
+            }, t('manage.rename')),
+            h('button', {
+              type: 'button', className: 'wfd-action', disabled: busy,
+              title: t('manage.delete'), 'aria-label': t('manage.delete') + ': ' + entry.name,
+              onClick: () => {
+                if (window.confirm(t('manage.confirmDelete') + '\n' + entry.name)) {
+                  void run(() => manage.remove(mountedId, relative, entry.type === 'directory'))
+                }
+              },
+            }, t('manage.delete')),
+          ),
           mention !== undefined && mountedId !== undefined && h('button', {
             type: 'button',
             className: 'wfd-at',
@@ -553,6 +734,56 @@ window.__ModuleLoader__.load({
               h('path', { d: 'M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3h-3' }))),
         ),
         collapsed === false && fullPath !== undefined && h('div', { className: 'wfd-path', title: fullPath }, fullPath),
+        collapsed === false && h('div', { className: 'wfd-actions' },
+          h('input', { ref: uploadFiles, type: 'file', multiple: true, hidden: true, onChange: event => {
+            upload(Array.from(event.target.files || []), false)
+            event.target.value = ''
+          } }),
+          h('input', { ref: uploadFolder, type: 'file', multiple: true, webkitdirectory: '', hidden: true, onChange: event => {
+            upload(Array.from(event.target.files || []), true)
+            event.target.value = ''
+          } }),
+          h('button', { type: 'button', className: 'wfd-action', disabled: busy || mountedId === undefined,
+            onClick: () => uploadFiles.current.click() }, t('manage.upload')),
+          h('button', { type: 'button', className: 'wfd-action', disabled: busy || mountedId === undefined,
+            onClick: () => uploadFolder.current.click() }, t('manage.uploadFolder')),
+          h('button', { type: 'button', className: 'wfd-action', disabled: busy || mountedId === undefined,
+            onClick: () => {
+              const name = window.prompt(t('manage.folderName'))
+              if (name === null) return
+              void run(async () => {
+                const result = await manage.mkdir(mountedId, childPath(dir, name))
+                if (!result.created) throw new Error(t('manage.exists'))
+              })
+            } }, t('manage.mkdir')),
+        ),
+        collapsed === false && activeRename !== undefined && h('form', {
+          key: activeRename.path, className: 'wfd-actions wfd-rename', onSubmit: submitRename,
+          onKeyDown: (event) => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing && !busy) {
+              event.preventDefault()
+              event.stopPropagation()
+              setRenameDraft(undefined)
+              setMessage('')
+            }
+          },
+        },
+        h('input', {
+          type: 'text', 'aria-label': t('manage.renamePrompt'), autoFocus: true, disabled: busy,
+          value: activeRename.name,
+          onFocus: (event) => event.target.select(),
+          onChange: (event) => {
+            setRenameDraft({ ...activeRename, name: event.target.value })
+            setMessage('')
+          },
+        }),
+        h('button', { type: 'submit', className: 'wfd-action',
+          disabled: busy || activeRename.name === activeRename.originalName || !activeRename.name.trim() }, t('manage.rename')),
+        h('button', { type: 'button', className: 'wfd-action', disabled: busy,
+          onClick: () => { setRenameDraft(undefined); setMessage('') } }, t('manage.cancel')),
+        ),
+        collapsed === false && busy && h('p', { className: 'wfd-note' }, t('manage.busy')),
+        collapsed === false && message !== '' && h('p', { className: 'wfd-note wfd-error', role: 'alert' }, message),
         collapsed === false && h('ul', { ref: listRef, className: 'wfd-list', style: browseCap === undefined ? undefined : { maxHeight: browseCap + 'px' } },
           snap.kind === 'idle' && h('li', null, h('p', { className: 'wfd-note' }, t('list.noSession'))),
           snap.kind === 'loading' && h('li', null, h('p', { className: 'wfd-note' }, t('list.loading'))),
@@ -854,6 +1085,13 @@ window.__ModuleLoader__.load({
         const root = cwd.replace(/[/\\]+$/, '')
         return relative === '' ? root : root + '/' + String(relative).replace(/^[/\\]+/, '')
       }
+      const callWrite = async (method, ...args) => {
+        const remote = ctx.remote.workspaceFilesWrite
+        if (remote === undefined) throw new Error('File management service is unavailable')
+        const result = await remote[method](...args)
+        if (result.ok !== true) throw new Error(String((result.error && result.error.message) || 'File operation failed'))
+        return result.value
+      }
       const face = {
         getMounted: mountedId,
         subscribeMounted: (listener) => ctx.sidebarRight.mounted.subscribe(() => { listener(mountedId()) }),
@@ -908,6 +1146,13 @@ window.__ModuleLoader__.load({
         },
         // The hover @ button feeds the same insert path as a composer drop.
         reference: (sessionId, info) => zone.reference(sessionId, info),
+        manage: {
+          uploadLimits: () => callWrite('uploadLimits'),
+          write: (sessionId, path, data) => callWrite('writeFile', sessionId, path, data),
+          mkdir: (sessionId, path) => callWrite('makeDirectory', sessionId, path),
+          move: (sessionId, from, to) => callWrite('move', sessionId, from, to),
+          remove: (sessionId, path, recursive) => callWrite('deleteEntry', sessionId, path, recursive),
+        },
       }
       ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
         name: 'sidebar.footer.action', id: 'workspace-files', locale: NS,
@@ -922,6 +1167,9 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(NS)
         ctx.effect(() => installRowDragEnabler(document, t), 'workspace-file-drag: row drag enabler')
         ctx.effect(() => installWorkspaceHeaderStyle(document), 'workspace-file-drag: workspace header style overlay')
+        ctx.inject(['remote'], (scope) => {
+          scope.effect(() => scope.remote.$mount(WRITE_REMOTE), 'workspace-file-drag: file management remote')
+        })
         // The sidebar's More menu hands its rows the official pin mutation, so
         // this one row folds the panel launcher block into the menu (and back)
         // — the sanctioned way to shrink that block; the shell keeps the
@@ -929,9 +1177,10 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
           name: 'sidebar.panellist.actions', id: 'workspace-file-fold', locale: NS,
         }, PanelFoldRow)), 'workspace-file-drag: panel fold controls')
-        // 'sessions' is its own injectable service — the conversation module
-        // consumes it but does not provide it — so it must be named here too.
-        ctx.inject(['conversation', 'sessions', 'sidebarRight', 'remote', 'remote.workspaceFiles'], (dropCtx) => { registerFileDrop(dropCtx, t) })
+        ctx.inject(
+          ['conversation', 'sessions', 'sidebarRight', 'remote', 'remote.workspaceFiles', 'remote.workspaceFilesWrite'],
+          (dropCtx) => { registerFileDrop(dropCtx, t) },
+        )
       },
     }
   },
