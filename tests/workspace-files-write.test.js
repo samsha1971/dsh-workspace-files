@@ -257,6 +257,18 @@ test('sidebar uploads nested files and renames without a native prompt', async (
     ['move', 'session', 'sample.bin', 'renamed.bin'],
     ['delete', 'session', 'sample.bin', false],
   ])
+  button('manage.mkdir').props.onClick()
+  const mkdirInput = () => render().find(node => node.type === 'input' && node.props['aria-label'] === 'manage.folderName')
+  assert.ok(mkdirInput())
+  mkdirInput().props.onChange({ target: { value: '../invalid' } })
+  render().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.equal(render().find(node => node.props.role === 'alert').children[0], 'manage.invalidName')
+  mkdirInput().props.onChange({ target: { value: 'created-folder' } })
+  render().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls.slice(6), [
+    ['mkdir', 'session', 'created-folder'],
+  ])
 })
 
 after(async () => {
