@@ -22,6 +22,17 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { useEffect, useRef, useState } = React
     const h = React.createElement
+    const {
+      IconChevronDownOutlineRegular,
+      IconCheckOutlineRegular,
+      IconCloseOutlineRegular,
+      IconEditOutlineRegular,
+      IconFolderCloseRegular,
+      IconProjectAddOutlineRegular,
+      IconRefreshOutlineRegular,
+      IconTrashOutlineRegular,
+      IconUploadOutlineRegular,
+    } = require('@deepseek-ai/dsh-client-ui-primitives/client')
 
     /** Locale namespace of the two user-facing strings. */
     const NS = 'workspaceFileDrag'
@@ -77,6 +88,7 @@ window.__ModuleLoader__.load({
         'manage.upload': 'Upload files',
         'manage.uploadFolder': 'Upload folder',
         'manage.mkdir': 'New folder',
+        'manage.actions': 'File actions',
         'manage.folderName': 'Folder name',
         'manage.rename': 'Rename',
         'manage.renamePrompt': 'New name',
@@ -111,6 +123,7 @@ window.__ModuleLoader__.load({
         'manage.upload': '上传文件',
         'manage.uploadFolder': '上传文件夹',
         'manage.mkdir': '新建文件夹',
+        'manage.actions': '文件操作',
         'manage.folderName': '文件夹名称',
         'manage.rename': '重命名',
         'manage.renamePrompt': '新名称',
@@ -161,38 +174,56 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94', strokeLinecap: 'round' }),
     )
 
-    /** A folder glyph for the sidebar foot entry. */
-    const FOLDER_GLYPH = h('svg', { viewBox: '0 0 20 20', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
-      h('path', { d: 'M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.6 1.7h7.3a1.5 1.5 0 0 1 1.5 1.5v7.3a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z', strokeLinejoin: 'round' }),
-    )
+    /** A folder glyph from the Harness product icon sprite. */
+    const FOLDER_GLYPH = h(IconFolderCloseRegular, { size: 14 })
 
-    /** Compact icons for the file-management actions. */
-    const UPLOAD_GLYPH = h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
-      h('path', { d: 'M8 10.5V2.8m0 0L4.8 6m3.2-3.2L11.2 6', strokeLinecap: 'round', strokeLinejoin: 'round' }),
-      h('path', { d: 'M3 9.5v3.2h10V9.5', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+    // Match the native Add Workspace icon's Regular weight and 16px frame.
+    const TOOLBAR_ICON_SIZE = 16
+    const UPLOAD_GLYPH = h(IconUploadOutlineRegular, { size: TOOLBAR_ICON_SIZE })
+    const NEW_FOLDER_GLYPH = h(IconProjectAddOutlineRegular, { size: TOOLBAR_ICON_SIZE })
+    // The supported host exports the upload symbol, but not a standalone upload arrow.
+    const FOLDER_UPLOAD_GLYPH = h('span', { className: 'wfd-folder-upload-icon', 'aria-hidden': true },
+      h(IconFolderCloseRegular, { size: TOOLBAR_ICON_SIZE, className: 'wfd-folder-upload-folder' }),
+      h(IconUploadOutlineRegular, { size: 11, className: 'wfd-folder-upload-arrow' }),
     )
-    const NEW_FOLDER_GLYPH = h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
-      h('path', { d: 'M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.2 1.4h5.8A1.2 1.2 0 0 1 14.2 5.6v5.2a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z', strokeLinejoin: 'round' }),
-      h('path', { d: 'M8 6.8v3m-1.5-1.5h3', strokeLinecap: 'round' }),
-    )
+    const RENAME_GLYPH = h(IconEditOutlineRegular, { size: 16 })
+    const DELETE_GLYPH = h(IconTrashOutlineRegular, { size: 16 })
+    const RELOAD_GLYPH = h(IconRefreshOutlineRegular, { size: TOOLBAR_ICON_SIZE })
+    const RENAME_SAVE_GLYPH = h(IconCheckOutlineRegular, { size: 14 })
+    const RENAME_CANCEL_GLYPH = h(IconCloseOutlineRegular, { size: 14 })
 
     /** Foot list styles: header row, scrollable entry list, note lines. */
     const FOOT_STYLES = [
       '.wfd-foot{position:relative;flex:none;display:flex;flex-direction:column;width:100%;min-height:0;margin:8px 0 0;padding:0 10px 8px}',
-      '.wfd-head{display:flex;flex:none;gap:6px;align-items:center;height:28px;min-width:0}',
+      '.wfd-head{display:flex;flex:none;gap:6px;align-items:center;height:36px;min-width:0;padding-right:12px}',
       '.wfd-head>svg{flex:none;width:16px;height:16px;color:var(--dsw-alias-label-tertiary)}',
       '.wfd-title{flex:1;overflow:hidden;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis}',
-      '.wfd-reload{flex:none;display:flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;',
+      '.wfd-head-actions{display:flex;flex:none;gap:4px;align-items:center;margin-left:auto}',
+      '.wfd-manage-actions{display:flex;flex:none;gap:4px;align-items:center}',
+      '.wfd-icon-action{flex:none;display:flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;',
       'color:var(--dsw-alias-label-tertiary);background:transparent;border:0;border-radius:var(--dsw-radius-md);cursor:pointer}',
-      '.wfd-reload:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
-      '.wfd-reload svg{width:13px;height:13px}',
+      '.wfd-icon-action:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '.wfd-icon-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color);outline-offset:1px}',
+      '.wfd-icon-action:disabled{opacity:.5;cursor:default}',
+      '.wfd-head-actions .wfd-icon-action{width:28px;height:28px;color:var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm)}',
+      '.wfd-head-actions .wfd-icon-action:focus-visible{outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:-2px}',
+      `.wfd-folder-upload-icon{position:relative;display:inline-flex;width:${TOOLBAR_ICON_SIZE}px;height:${TOOLBAR_ICON_SIZE}px}`,
+      // Clear the bottom-right corner for the arrow and hide its upload tray.
+      '.wfd-folder-upload-folder{clip-path:polygon(0 0,100% 0,100% 7px,7px 7px,7px 100%,0 100%)}',
+      '.wfd-folder-upload-arrow{position:absolute;right:0;top:7px;clip-path:inset(0 0 40%)}',
       '.wfd-list{margin:2px 0 0;padding:0;list-style:none;overflow-y:auto;max-height:40vh;min-height:0;overscroll-behavior:contain}',
       '.wfd-row{display:flex;gap:8px;align-items:center;min-width:0;height:28px;padding:0 30px 0 8px;',
       'border-radius:var(--dsw-radius-md);cursor:pointer;color:inherit;font:inherit;text-align:left;background:transparent;border:0;width:100%}',
       '.wfd-row:hover{background:var(--dsw-alias-interactive-bg-hover)}',
-      '.wfd-row>svg{flex:none;width:14px;height:14px;color:var(--dsw-alias-label-tertiary)}',
+      '.wfd-row>svg,.wfd-row-rename>svg{flex:none;width:14px;height:14px;color:var(--dsw-alias-label-tertiary)}',
       '.wfd-name{min-width:0;overflow:hidden;font-size:12px;line-height:18px;white-space:nowrap;text-overflow:ellipsis}',
       '.wfd-row[data-files-entry="other"]{color:var(--dsw-alias-label-tertiary);cursor:default}',
+      '.wfd-row-rename{display:flex;gap:6px;align-items:center;min-width:0;height:28px;padding:0 8px;',
+      'width:100%;box-sizing:border-box;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:inherit}',
+      '.wfd-row-rename:focus-within{background:var(--dsw-alias-interactive-bg-hover)}',
+      '.wfd-row-rename-input{flex:1;min-width:0;height:22px;padding:0 5px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);',
+      'border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:12px}',
+      '.wfd-row-rename-actions{display:flex;flex:none;gap:2px}',
       '.wfd-up{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}',
       '.wfd-note{margin:0;padding:3px 6px;font-size:11px;color:var(--dsw-alias-label-tertiary)}',
       '.wfd-fold{flex:1;display:flex;gap:4px;align-items:center;height:28px;min-width:0;padding:0 2px;',
@@ -215,7 +246,9 @@ window.__ModuleLoader__.load({
       '.wfd-rename input{flex:1;min-width:0;padding:4px 6px;border:1px solid var(--dsw-alias-border-l2);',
       'border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:12px}',
       '.wfd-row-actions{position:absolute;right:30px;top:50%;transform:translateY(-50%);display:flex;',
-      'background:var(--dsw-alias-bg-base);opacity:0;pointer-events:none}',
+      'gap:2px;background:var(--dsw-alias-bg-base);opacity:0;pointer-events:none}',
+      '.wfd-entry:hover>.wfd-row,.wfd-entry:has(> .wfd-row:focus-visible)>.wfd-row,',
+      '.wfd-entry:has(> .wfd-row-actions :focus-visible)>.wfd-row{padding-right:84px}',
       '.wfd-entry:hover .wfd-row-actions,.wfd-entry:has(> .wfd-row:focus-visible) .wfd-row-actions,',
       '.wfd-entry:has(> .wfd-row-actions :focus-visible) .wfd-row-actions{opacity:1;pointer-events:auto}',
       '.wfd-error{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary)}',
@@ -226,6 +259,8 @@ window.__ModuleLoader__.load({
       '.wfd-entry:hover .wfd-at,.wfd-at:focus-visible{opacity:1;transform:translate(0,-50%);pointer-events:auto}',
       '.wfd-entry:hover .wfd-at:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
       '.wfd-at svg{width:14px;height:14px}',
+      '@media (hover:none){.wfd-entry>.wfd-row{padding-right:84px}.wfd-entry>.wfd-row-actions{opacity:1;pointer-events:auto}',
+      '.wfd-entry>.wfd-at{opacity:1;transform:translate(0,-50%);pointer-events:auto}}',
       '@media (prefers-reduced-motion:reduce){.wfd-at{transition:none}}',
     ].join('')
 
@@ -453,6 +488,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [message, setMessage] = useState('')
       const [editDraft, setEditDraft] = useState(undefined)
+      const pendingRowFocus = useRef(undefined)
+      const listingScope = useRef(undefined)
       const uploadFiles = useRef(null)
       const uploadFolder = useRef(null)
       const current = useRef({ mountedId, dir })
@@ -483,7 +520,10 @@ window.__ModuleLoader__.load({
       }, [wide])
 
       useEffect(() => subscribeMounted(setMountedId), [subscribeMounted])
-      useEffect(() => { setEditDraft(undefined) }, [mountedId, dir, wide, collapsed])
+      useEffect(() => {
+        pendingRowFocus.current = undefined
+        setEditDraft(undefined)
+      }, [mountedId, dir, wide, collapsed])
 
       const run = async (operation) => {
         setBusy(true)
@@ -504,14 +544,25 @@ window.__ModuleLoader__.load({
       const submitRename = (event) => {
         event.preventDefault()
         if (busy || activeRename === undefined) return
-        const { sessionId, listingPath, path, originalName, name } = activeRename
+        const { sessionId, dir: originalDir, listingPath, path, originalName, name } = activeRename
         if (name === originalName) return
         if (!name.trim() || name === '.' || name === '..' || /[/\\:\0]/u.test(name)) {
           setMessage(t('manage.invalidName'))
           return
         }
         void run(async () => {
-          await manage.move(sessionId, path, childPath(listingPath, name))
+          const destination = childPath(listingPath, name)
+          await manage.move(sessionId, path, destination)
+          if (current.current.mountedId !== sessionId || current.current.dir !== originalDir) return
+          pendingRowFocus.current = { sessionId, path: destination }
+          setSnap(previous => {
+            if (previous.kind !== 'ready' || previous.listing.path !== listingPath) return previous
+            const { listing } = previous
+            // A watch refresh may already have picked up the new name.
+            if (listing.entries.some(entry => entry.name === name)) return previous
+            const entries = listing.entries.map(entry => entry.name === originalName ? { ...entry, name } : entry)
+            return { kind: 'ready', listing: { ...listing, entries } }
+          })
           setEditDraft(undefined)
         })
       }
@@ -570,11 +621,15 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (wide === false || mountedId === undefined) {
+          listingScope.current = undefined
           setSnap({ kind: 'idle' })
           return undefined
         }
+        const sameDirectory = listingScope.current?.mountedId === mountedId && listingScope.current.dir === dir
+        listingScope.current = { mountedId, dir }
         const controller = new AbortController()
-        setSnap({ kind: 'loading' })
+        // Keep the current rows mounted during manual and watch-driven refreshes.
+        setSnap(previous => sameDirectory && previous.kind === 'ready' ? previous : { kind: 'loading' })
         let pending
         try {
           pending = impl.current.list(mountedId, dir, controller.signal)
@@ -687,16 +742,68 @@ window.__ModuleLoader__.load({
           const absolute = absolutePathOf(cwd, relative)
           const draggable = absolute !== undefined && (entry.type === 'file' || entry.type === 'directory')
           const mention = draggable ? formatFileMention(absolute, entry.type) : undefined
+          const renaming = activeRename !== undefined && activeRename.path === relative
           rows.push(h('li', {
             key: relative,
             className: draggable ? 'wfd-entry' : undefined,
             'data-files-entry': entry.type,
             'data-files-path': draggable ? absolute : undefined,
-            draggable: draggable || undefined,
-            title: draggable ? t('row.dragHint') : undefined,
-          }, h('button', {
+            draggable: draggable && !renaming || undefined,
+            title: draggable && !renaming ? t('row.dragHint') : undefined,
+          }, renaming ? h('form', {
+            className: 'wfd-row-rename',
+            onSubmit: submitRename,
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.stopPropagation()
+                return
+              }
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing && !busy) {
+                event.preventDefault()
+                event.stopPropagation()
+                pendingRowFocus.current = { sessionId: mountedId, path: relative }
+                setEditDraft(undefined)
+                setMessage('')
+              }
+            },
+          },
+          entry.type === 'directory' ? FOLDER_GLYPH : entry.type === 'file' ? FILE_GLYPH : null,
+          h('input', {
+            type: 'text', className: 'wfd-row-rename-input', 'aria-label': t('manage.renamePrompt'),
+            autoFocus: true, disabled: busy, value: activeRename.name,
+            onFocus: (event) => event.target.select(),
+            onChange: (event) => {
+              setEditDraft({ ...activeRename, name: event.target.value })
+              setMessage('')
+            },
+          }),
+          h('span', { className: 'wfd-row-rename-actions' },
+            h('button', {
+              type: 'submit', className: 'wfd-icon-action',
+              disabled: busy || activeRename.name === activeRename.originalName || !activeRename.name.trim(),
+              title: t('manage.confirm'), 'aria-label': t('manage.confirm') + ': ' + entry.name,
+            }, RENAME_SAVE_GLYPH),
+            h('button', {
+              type: 'button', className: 'wfd-icon-action', disabled: busy,
+              title: t('manage.cancel'), 'aria-label': t('manage.cancel'),
+              onClick: () => {
+                pendingRowFocus.current = { sessionId: mountedId, path: relative }
+                setEditDraft(undefined)
+                setMessage('')
+              },
+            }, RENAME_CANCEL_GLYPH),
+          ),
+          ) : h('button', {
             type: 'button',
             className: 'wfd-row',
+            ref: (node) => {
+              const target = pendingRowFocus.current
+              if (node !== null && target?.sessionId === mountedId && target?.path === relative) {
+                node.focus()
+                pendingRowFocus.current = undefined
+              }
+            },
             onClick: () => {
               if (entry.type === 'directory') setDir(relative)
               else if (entry.type === 'file') openFile(mountedId, relative)
@@ -704,9 +811,9 @@ window.__ModuleLoader__.load({
           },
           entry.type === 'directory' ? FOLDER_GLYPH : entry.type === 'file' ? FILE_GLYPH : null,
           h('span', { className: 'wfd-name' }, entry.name)),
-          draggable && mountedId !== undefined && h('span', { className: 'wfd-row-actions' },
+          !renaming && draggable && mountedId !== undefined && h('span', { className: 'wfd-row-actions' },
             h('button', {
-              type: 'button', className: 'wfd-action', disabled: busy,
+              type: 'button', className: 'wfd-icon-action', disabled: busy,
               title: t('manage.rename'), 'aria-label': t('manage.rename') + ': ' + entry.name,
               onClick: () => {
                 setMessage('')
@@ -715,18 +822,18 @@ window.__ModuleLoader__.load({
                   originalName: entry.name, name: entry.name,
                 })
               },
-            }, t('manage.rename')),
+            }, RENAME_GLYPH),
             h('button', {
-              type: 'button', className: 'wfd-action', disabled: busy,
+              type: 'button', className: 'wfd-icon-action', disabled: busy,
               title: t('manage.delete'), 'aria-label': t('manage.delete') + ': ' + entry.name,
               onClick: () => {
                 if (window.confirm(t('manage.confirmDelete') + '\n' + entry.name)) {
                   void run(() => manage.remove(mountedId, relative, entry.type === 'directory'))
                 }
               },
-            }, t('manage.delete')),
+            }, DELETE_GLYPH),
           ),
-          mention !== undefined && mountedId !== undefined && h('button', {
+          !renaming && mention !== undefined && mountedId !== undefined && h('button', {
             type: 'button',
             className: 'wfd-at',
             'aria-label': t('row.reference'),
@@ -755,69 +862,41 @@ window.__ModuleLoader__.load({
             title: collapsed ? t('list.expand') : t('list.collapse'),
             onClick: () => setCollapsed(value => !value),
           },
-          h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
-            h('path', { d: 'M4 6l4 4 4-4', strokeLinecap: 'round', strokeLinejoin: 'round' })),
+          h(IconChevronDownOutlineRegular, { size: 16 }),
           h('span', { className: 'wfd-title' }, titleText)),
-          h('button', {
-            type: 'button', className: 'wfd-reload', 'aria-label': t('list.reload'), title: t('list.reload'),
-            onClick: () => setTick(value => value + 1),
-          }, h('svg', { viewBox: '0 0 20 20', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
-              h('path', { d: 'M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3h-3' }))),
+          h('div', { className: 'wfd-head-actions' },
+            collapsed === false && h('div', { className: 'wfd-manage-actions', role: 'group', 'aria-label': t('manage.actions') },
+              h('input', { ref: uploadFiles, type: 'file', multiple: true, hidden: true, onChange: event => {
+                upload(Array.from(event.target.files || []), false)
+                event.target.value = ''
+              } }),
+              h('input', { ref: uploadFolder, type: 'file', multiple: true, webkitdirectory: '', hidden: true, onChange: event => {
+                upload(Array.from(event.target.files || []), true)
+                event.target.value = ''
+              } }),
+              h('button', { type: 'button', className: 'wfd-icon-action', disabled: busy || mountedId === undefined,
+                'aria-label': t('manage.upload'), title: t('manage.upload'),
+                onClick: () => uploadFiles.current.click() },
+                UPLOAD_GLYPH),
+              h('button', { type: 'button', className: 'wfd-icon-action', disabled: busy || mountedId === undefined,
+                'aria-label': t('manage.uploadFolder'), title: t('manage.uploadFolder'),
+                onClick: () => uploadFolder.current.click() },
+                FOLDER_UPLOAD_GLYPH),
+              h('button', { type: 'button', className: 'wfd-icon-action', disabled: busy || mountedId === undefined,
+                'aria-label': t('manage.mkdir'), title: t('manage.mkdir'),
+                onClick: () => {
+                  setMessage('')
+                  setEditDraft({ kind: 'mkdir', sessionId: mountedId, dir, name: '' })
+                } },
+                NEW_FOLDER_GLYPH),
+            ),
+            h('button', {
+              type: 'button', className: 'wfd-icon-action wfd-reload', 'aria-label': t('list.reload'), title: t('list.reload'),
+              onClick: () => setTick(value => value + 1),
+            }, RELOAD_GLYPH),
+          ),
         ),
         collapsed === false && fullPath !== undefined && h('div', { className: 'wfd-path', title: fullPath }, fullPath),
-        collapsed === false && h('div', { className: 'wfd-actions' },
-          h('input', { ref: uploadFiles, type: 'file', multiple: true, hidden: true, onChange: event => {
-            upload(Array.from(event.target.files || []), false)
-            event.target.value = ''
-          } }),
-          h('input', { ref: uploadFolder, type: 'file', multiple: true, webkitdirectory: '', hidden: true, onChange: event => {
-            upload(Array.from(event.target.files || []), true)
-            event.target.value = ''
-          } }),
-          h('button', { type: 'button', className: 'wfd-action', disabled: busy || mountedId === undefined,
-            'aria-label': t('manage.upload'), title: t('manage.upload'),
-            onClick: () => uploadFiles.current.click() },
-            UPLOAD_GLYPH,
-            h('span', null, t('manage.upload'))),
-          h('button', { type: 'button', className: 'wfd-action', disabled: busy || mountedId === undefined,
-            'aria-label': t('manage.uploadFolder'), title: t('manage.uploadFolder'),
-            onClick: () => uploadFolder.current.click() },
-            FOLDER_GLYPH,
-            h('span', null, t('manage.uploadFolder'))),
-          h('button', { type: 'button', className: 'wfd-action', disabled: busy || mountedId === undefined,
-            'aria-label': t('manage.mkdir'), title: t('manage.mkdir'),
-            onClick: () => {
-              setMessage('')
-              setEditDraft({ kind: 'mkdir', sessionId: mountedId, dir, name: '' })
-            } },
-            NEW_FOLDER_GLYPH,
-            h('span', null, t('manage.mkdir'))),
-        ),
-        collapsed === false && activeRename !== undefined && h('form', {
-          key: activeRename.path, className: 'wfd-actions wfd-rename', onSubmit: submitRename,
-          onKeyDown: (event) => {
-            if (event.key === 'Escape' && !event.nativeEvent.isComposing && !busy) {
-              event.preventDefault()
-              event.stopPropagation()
-              setEditDraft(undefined)
-              setMessage('')
-            }
-          },
-        },
-        h('input', {
-          type: 'text', 'aria-label': t('manage.renamePrompt'), autoFocus: true, disabled: busy,
-          value: activeRename.name,
-          onFocus: (event) => event.target.select(),
-          onChange: (event) => {
-            setEditDraft({ ...activeRename, name: event.target.value })
-            setMessage('')
-          },
-        }),
-        h('button', { type: 'submit', className: 'wfd-action',
-          disabled: busy || activeRename.name === activeRename.originalName || !activeRename.name.trim() }, t('manage.rename')),
-        h('button', { type: 'button', className: 'wfd-action', disabled: busy,
-          onClick: () => { setEditDraft(undefined); setMessage('') } }, t('manage.cancel')),
-        ),
         collapsed === false && activeMkdir !== undefined && h('form', {
           key: 'mkdir', className: 'wfd-actions wfd-rename', onSubmit: submitMkdir,
           onKeyDown: (event) => {
@@ -843,7 +922,7 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'wfd-action', disabled: busy,
           onClick: () => { setEditDraft(undefined); setMessage('') } }, t('manage.cancel')),
         ),
-        collapsed === false && busy && h('p', { className: 'wfd-note' }, t('manage.busy')),
+        collapsed === false && busy && h('p', { className: 'wfd-note', role: 'status', 'aria-live': 'polite' }, t('manage.busy')),
         collapsed === false && message !== '' && h('p', { className: 'wfd-note wfd-error', role: 'alert' }, message),
         collapsed === false && h('ul', { ref: listRef, className: 'wfd-list', style: browseCap === undefined ? undefined : { maxHeight: browseCap + 'px' } },
           snap.kind === 'idle' && h('li', null, h('p', { className: 'wfd-note' }, t('list.noSession'))),
@@ -870,7 +949,15 @@ window.__ModuleLoader__.load({
 
       const start = (event) => {
         if (event.defaultPrevented) return
-        const row = event.target && event.target.closest ? event.target.closest(ROW_SELECTOR) : null
+        // These controls sit inside draggable rows. Cancel their native drag
+        // before it can suppress the button click or become a file reference.
+        const target = event.target
+        if (target !== null && typeof target.closest === 'function'
+          && target.closest('.wfd-row-actions, .wfd-at') !== null) {
+          event.preventDefault()
+          return
+        }
+        const row = target && target.closest ? target.closest(ROW_SELECTOR) : null
         if (row === null) return
         const path = row.getAttribute('data-files-path')
         const kind = row.getAttribute('data-files-entry')

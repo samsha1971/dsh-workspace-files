@@ -172,13 +172,17 @@ test('sidebar uploads nested files and renames without a native prompt', async (
     useState(initial) {
       const index = stateIndex++
       const value = index === 3
-        ? { kind: 'ready', listing: { path: '', entries: [{ name: 'sample.bin', type: 'file' }] } }
+        ? { kind: 'ready', listing: { path: '', entries: [{ name: 'sample.bin', type: 'file' }, { name: 'untouched', type: 'directory' }] } }
         : typeof initial === 'function' ? initial() : initial
       const current = index in states ? states[index] : value
       return [current, next => { states[index] = typeof next === 'function' ? next(index in states ? states[index] : value) : next }]
     },
   }
-  const clientPlugin = definition.factory(() => react)
+  const clientPlugin = definition.factory(name => {
+    if (name === 'react') return react
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return new Proxy({}, { get: (_, icon) => icon })
+    throw new Error(`Unexpected client dependency: ${name}`)
+  })
   const remote = {
     async uploadLimits() { return { ok: true, value: { maxUploadBytes: 32 * MIB } } },
     async makeDirectory(...args) { calls.push(['mkdir', ...args]); return { ok: true, value: { created: true } } },
@@ -234,10 +238,10 @@ test('sidebar uploads nested files and renames without a native prompt', async (
   assert.match(states[6], /selected\/large\.bin: manage\.tooLarge \(32\)/)
   const button = label => render().find(node => node.type === 'button' && node.props['aria-label'] === label)
   const renameInput = () => render().find(node => node.type === 'input' && node.props['aria-label'] === 'manage.renamePrompt')
-  const submitRename = () => render().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+  const submitRename = () => render().find(node => node.type === 'form' && node.props.className === 'wfd-row-rename').props.onSubmit({ preventDefault() {} })
   button('manage.rename: sample.bin').props.onClick()
   assert.equal(renameInput().props.value, 'sample.bin')
-  render().find(node => node.type === 'button' && node.children[0] === 'manage.cancel').props.onClick()
+  button('manage.cancel').props.onClick()
   assert.equal(renameInput(), undefined)
   assert.equal(calls.length, 3)
   button('manage.rename: sample.bin').props.onClick()
@@ -250,12 +254,15 @@ test('sidebar uploads nested files and renames without a native prompt', async (
   submitRename()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(renameInput(), undefined)
-  button('manage.delete: sample.bin').props.onClick()
+  assert.equal(button('manage.rename: sample.bin'), undefined)
+  assert.ok(button('manage.rename: renamed.bin'))
+  assert.ok(button('manage.rename: untouched'))
+  button('manage.delete: renamed.bin').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls.slice(3), [
     ['move', 'session', 'sample.bin', 'existing.bin'],
     ['move', 'session', 'sample.bin', 'renamed.bin'],
-    ['delete', 'session', 'sample.bin', false],
+    ['delete', 'session', 'renamed.bin', false],
   ])
   button('manage.mkdir').props.onClick()
   const mkdirInput = () => render().find(node => node.type === 'input' && node.props['aria-label'] === 'manage.folderName')
